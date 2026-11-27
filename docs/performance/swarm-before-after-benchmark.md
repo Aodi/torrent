@@ -61,6 +61,10 @@ Configuration is supplied through environment variables:
 | `TORRENT_SWARM_ENDGAME_THRESHOLD_BYTES` | Remaining-byte threshold for endgame |
 | `TORRENT_SWARM_ENDGAME_MAX_PEERS` | Maximum holders per block |
 | `TORRENT_SWARM_ENDGAME_GRACE_MILLISECONDS` | Minimum holder age before duplication |
+| `TORRENT_SWARM_REQUEST_PIPELINE` | Enable the rate-based request window |
+| `TORRENT_SWARM_REQUEST_PIPELINE_MIN` | Minimum outstanding requests |
+| `TORRENT_SWARM_REQUEST_PIPELINE_MAX` | Maximum adaptive request window |
+| `TORRENT_SWARM_REQUEST_PIPELINE_QUEUE_MILLISECONDS` | Target queue time |
 | `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |

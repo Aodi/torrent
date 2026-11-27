@@ -69,12 +69,13 @@ type (
 		lastChunkSent       time.Time
 
 		// Stuff controlled by the local peer.
-		needRequestUpdate    updateRequestReason
-		updateRequestsTimer  *releasedTimer
-		lastRequestUpdate    time.Time
-		peakRequests         maxRequests
-		lastBecameInterested time.Time
-		priorInterest        time.Duration
+		needRequestUpdate     updateRequestReason
+		updateRequestsTimer   *releasedTimer
+		lastRequestUpdate     time.Time
+		peakRequests          maxRequests
+		adaptiveRequestWindow int
+		lastBecameInterested  time.Time
+		priorInterest         time.Duration
 
 		// What the peer told us in its extended handshake. Embedded so its fields, like
 		// PeerExtensionIDs and PeerPrefersEncryption, keep their selectors on Peer and PeerConn.
@@ -424,6 +425,7 @@ func (c *Peer) receiveChunkPrologue(msg *pp.Message) (_ *pendingChunkWrite, err 
 		f(ReceivedUsefulDataEvent{c, msg})
 	}
 	c.lastUsefulChunkReceived = time.Now()
+	c.updateAdaptiveRequestWindow()
 
 	// Record that the chunk hasn't been written yet before we do anything with it.
 	pw := piece.incrementPendingWrites()

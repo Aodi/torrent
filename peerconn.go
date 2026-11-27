@@ -1666,6 +1666,14 @@ func (me *PeerConn) peerPtr() *Peer {
 
 // The actual value to use as the maximum outbound requests.
 func (cn *PeerConn) nominalMaxRequests() maxRequests {
+	config := cn.cl.config.RequestPipeline.normalized()
+	if config.Enabled {
+		target := cn.adaptiveRequestWindow
+		if target <= 0 {
+			target = config.MinRequests
+		}
+		return max(1, min(cn.PeerMaxRequests, target, maxLocalToRemoteRequests))
+	}
 	return max(1, min(cn.PeerMaxRequests, cn.peakRequests*2, maxLocalToRemoteRequests))
 }
 
@@ -1917,6 +1925,7 @@ func (c *PeerConn) remoteRejectedRequest(req Request) bool {
 	if outstanding {
 		c.onDeletedRequest(r)
 		c.decPeakRequests()
+		c.shrinkAdaptiveRequestWindow()
 	}
 	if c.isLowOnRequests() {
 		c.onNeedUpdateRequests(peerUpdateRequestsRemoteRejectReason)

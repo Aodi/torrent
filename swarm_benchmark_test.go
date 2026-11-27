@@ -44,6 +44,7 @@ type swarmScenario struct {
 	DropCompletedPeerConns   bool
 	SeedChoker               SeedChokerConfig
 	Endgame                  EndgameConfig
+	RequestPipeline          RequestPipelineConfig
 	SeedUploadBytesPerSecond int64
 	LeecherUploadBytesPerSec int64
 	LeecherDownloadBytesSec  int64
@@ -51,44 +52,48 @@ type swarmScenario struct {
 }
 
 type swarmResult struct {
-	Scenario              string                `json:"scenario"`
-	Profile               string                `json:"profile"`
-	GitRevision           string                `json:"git_revision"`
-	GoVersion             string                `json:"go_version"`
-	OS                    string                `json:"os"`
-	Arch                  string                `json:"arch"`
-	CPUCount              int                   `json:"cpu_count"`
-	Seeds                 int                   `json:"seeds"`
-	Leechers              int                   `json:"leechers"`
-	PieceLength           int64                 `json:"piece_length"`
-	Pieces                int                   `json:"pieces"`
-	PayloadBytes          int64                 `json:"payload_bytes"`
-	EstablishedConns      int                   `json:"established_connections"`
-	HalfOpenConns         int                   `json:"half_open_connections"`
-	TotalHalfOpenConns    int                   `json:"total_half_open_connections"`
-	LeecherPeerFanout     int                   `json:"leecher_peer_fanout"`
-	DropCompletedPeers    bool                  `json:"drop_completed_peers"`
-	SeedChokerEnabled     bool                  `json:"seed_choker_enabled"`
-	SeedChokerMode        string                `json:"seed_choker_mode"`
-	SeedChokerSlots       int                   `json:"seed_choker_slots"`
-	EndgameEnabled        bool                  `json:"endgame_enabled"`
-	EndgameThresholdBytes int64                 `json:"endgame_threshold_bytes"`
-	EndgameMaxPeers       int                   `json:"endgame_max_peers_per_block"`
-	EndgameDuplicates     int                   `json:"endgame_duplicate_requests"`
-	SeedUploadLimit       int64                 `json:"seed_upload_limit_bytes_per_second"`
-	LeecherUploadLimit    int64                 `json:"leecher_upload_limit_bytes_per_second"`
-	LeecherDownloadLimit  int64                 `json:"leecher_download_limit_bytes_per_second"`
-	T50Seconds            float64               `json:"t50_seconds"`
-	T90Seconds            float64               `json:"t90_seconds"`
-	T100Seconds           float64               `json:"t100_seconds"`
-	CompletionSeconds     []float64             `json:"completion_seconds"`
-	SeedUploadBytes       int64                 `json:"seed_upload_bytes"`
-	SwarmUploadBytes      int64                 `json:"swarm_upload_bytes"`
-	SwarmUploadRatio      float64               `json:"swarm_upload_ratio"`
-	SeedUploadCapacityBps int64                 `json:"seed_upload_capacity_bytes_per_second"`
-	SeedUtilization       *float64              `json:"seed_utilization,omitempty"`
-	Peers                 []swarmPeerResult     `json:"peers"`
-	Coverage              []swarmCoverageSample `json:"coverage"`
+	Scenario               string                `json:"scenario"`
+	Profile                string                `json:"profile"`
+	GitRevision            string                `json:"git_revision"`
+	GoVersion              string                `json:"go_version"`
+	OS                     string                `json:"os"`
+	Arch                   string                `json:"arch"`
+	CPUCount               int                   `json:"cpu_count"`
+	Seeds                  int                   `json:"seeds"`
+	Leechers               int                   `json:"leechers"`
+	PieceLength            int64                 `json:"piece_length"`
+	Pieces                 int                   `json:"pieces"`
+	PayloadBytes           int64                 `json:"payload_bytes"`
+	EstablishedConns       int                   `json:"established_connections"`
+	HalfOpenConns          int                   `json:"half_open_connections"`
+	TotalHalfOpenConns     int                   `json:"total_half_open_connections"`
+	LeecherPeerFanout      int                   `json:"leecher_peer_fanout"`
+	DropCompletedPeers     bool                  `json:"drop_completed_peers"`
+	SeedChokerEnabled      bool                  `json:"seed_choker_enabled"`
+	SeedChokerMode         string                `json:"seed_choker_mode"`
+	SeedChokerSlots        int                   `json:"seed_choker_slots"`
+	EndgameEnabled         bool                  `json:"endgame_enabled"`
+	EndgameThresholdBytes  int64                 `json:"endgame_threshold_bytes"`
+	EndgameMaxPeers        int                   `json:"endgame_max_peers_per_block"`
+	EndgameDuplicates      int                   `json:"endgame_duplicate_requests"`
+	RequestPipelineEnabled bool                  `json:"request_pipeline_enabled"`
+	RequestPipelineMin     int                   `json:"request_pipeline_min"`
+	RequestPipelineMax     int                   `json:"request_pipeline_max"`
+	RequestPipelineQueue   int64                 `json:"request_pipeline_queue_millis"`
+	SeedUploadLimit        int64                 `json:"seed_upload_limit_bytes_per_second"`
+	LeecherUploadLimit     int64                 `json:"leecher_upload_limit_bytes_per_second"`
+	LeecherDownloadLimit   int64                 `json:"leecher_download_limit_bytes_per_second"`
+	T50Seconds             float64               `json:"t50_seconds"`
+	T90Seconds             float64               `json:"t90_seconds"`
+	T100Seconds            float64               `json:"t100_seconds"`
+	CompletionSeconds      []float64             `json:"completion_seconds"`
+	SeedUploadBytes        int64                 `json:"seed_upload_bytes"`
+	SwarmUploadBytes       int64                 `json:"swarm_upload_bytes"`
+	SwarmUploadRatio       float64               `json:"swarm_upload_ratio"`
+	SeedUploadCapacityBps  int64                 `json:"seed_upload_capacity_bytes_per_second"`
+	SeedUtilization        *float64              `json:"seed_utilization,omitempty"`
+	Peers                  []swarmPeerResult     `json:"peers"`
+	Coverage               []swarmCoverageSample `json:"coverage"`
 }
 
 type swarmPeerResult struct {
@@ -132,6 +137,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			LeecherPeerFanout: 1,
 			SeedChoker:        DefaultSeedChokerConfig(),
 			Endgame:           DefaultEndgameConfig(),
+			RequestPipeline:   DefaultRequestPipelineConfig(),
 			Timeout:           2 * time.Minute,
 		}
 	case swarmProfileBreezeProduction:
@@ -149,6 +155,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			DropCompletedPeerConns: false,
 			SeedChoker:             DefaultSeedChokerConfig(),
 			Endgame:                DefaultEndgameConfig(),
+			RequestPipeline:        DefaultRequestPipelineConfig(),
 			Timeout:                5 * time.Minute,
 		}
 	default:
@@ -240,6 +247,7 @@ func newSwarmClient(
 	cfg.DropMutuallyCompletePeers = scenario.DropCompletedPeerConns
 	cfg.SeedChoker = scenario.SeedChoker
 	cfg.Endgame = scenario.Endgame
+	cfg.RequestPipeline = scenario.RequestPipeline
 	if scenario.HalfOpenConns > 0 {
 		cfg.HalfOpenConnsPerTorrent = scenario.HalfOpenConns
 	}
@@ -295,6 +303,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	scenario.validate(tb)
 	scenario.SeedChoker = scenario.SeedChoker.normalized()
 	scenario.Endgame = scenario.Endgame.normalized()
+	scenario.RequestPipeline = scenario.RequestPipeline.normalized()
 	fixture := newSwarmFixture(tb, scenario)
 	maxPeers := scenario.EstablishedConns
 	if maxPeers <= 0 {
@@ -349,38 +358,42 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	completion := completionDurations(completionEvents)
 
 	result := swarmResult{
-		Scenario:              scenario.Name,
-		Profile:               scenario.Profile,
-		GitRevision:           envString("TORRENT_SWARM_GIT_REVISION", swarmBuildRevision()),
-		GoVersion:             runtime.Version(),
-		OS:                    runtime.GOOS,
-		Arch:                  runtime.GOARCH,
-		CPUCount:              runtime.NumCPU(),
-		Seeds:                 scenario.Seeds,
-		Leechers:              scenario.Leechers,
-		PieceLength:           scenario.PieceLength,
-		Pieces:                scenario.Pieces,
-		PayloadBytes:          fixture.payloadSize,
-		EstablishedConns:      maxPeers,
-		HalfOpenConns:         scenario.HalfOpenConns,
-		TotalHalfOpenConns:    scenario.TotalHalfOpenConns,
-		LeecherPeerFanout:     scenario.LeecherPeerFanout,
-		DropCompletedPeers:    scenario.DropCompletedPeerConns,
-		SeedChokerEnabled:     scenario.SeedChoker.Enabled,
-		SeedChokerMode:        scenario.SeedChoker.Mode.String(),
-		SeedChokerSlots:       scenario.SeedChoker.UploadSlots,
-		EndgameEnabled:        scenario.Endgame.Enabled,
-		EndgameThresholdBytes: scenario.Endgame.ThresholdBytes,
-		EndgameMaxPeers:       scenario.Endgame.MaxPeersPerBlock,
-		SeedUploadLimit:       scenario.SeedUploadBytesPerSecond,
-		LeecherUploadLimit:    scenario.LeecherUploadBytesPerSec,
-		LeecherDownloadLimit:  scenario.LeecherDownloadBytesSec,
-		T50Seconds:            percentileDuration(completion, 0.50).Seconds(),
-		T90Seconds:            percentileDuration(completion, 0.90).Seconds(),
-		T100Seconds:           completion[len(completion)-1].Seconds(),
-		CompletionSeconds:     durationsToSeconds(completion),
-		SeedUploadCapacityBps: scenario.SeedUploadBytesPerSecond * int64(scenario.Seeds),
-		Coverage:              coverage,
+		Scenario:               scenario.Name,
+		Profile:                scenario.Profile,
+		GitRevision:            envString("TORRENT_SWARM_GIT_REVISION", swarmBuildRevision()),
+		GoVersion:              runtime.Version(),
+		OS:                     runtime.GOOS,
+		Arch:                   runtime.GOARCH,
+		CPUCount:               runtime.NumCPU(),
+		Seeds:                  scenario.Seeds,
+		Leechers:               scenario.Leechers,
+		PieceLength:            scenario.PieceLength,
+		Pieces:                 scenario.Pieces,
+		PayloadBytes:           fixture.payloadSize,
+		EstablishedConns:       maxPeers,
+		HalfOpenConns:          scenario.HalfOpenConns,
+		TotalHalfOpenConns:     scenario.TotalHalfOpenConns,
+		LeecherPeerFanout:      scenario.LeecherPeerFanout,
+		DropCompletedPeers:     scenario.DropCompletedPeerConns,
+		SeedChokerEnabled:      scenario.SeedChoker.Enabled,
+		SeedChokerMode:         scenario.SeedChoker.Mode.String(),
+		SeedChokerSlots:        scenario.SeedChoker.UploadSlots,
+		EndgameEnabled:         scenario.Endgame.Enabled,
+		EndgameThresholdBytes:  scenario.Endgame.ThresholdBytes,
+		EndgameMaxPeers:        scenario.Endgame.MaxPeersPerBlock,
+		RequestPipelineEnabled: scenario.RequestPipeline.Enabled,
+		RequestPipelineMin:     scenario.RequestPipeline.MinRequests,
+		RequestPipelineMax:     scenario.RequestPipeline.MaxRequests,
+		RequestPipelineQueue:   scenario.RequestPipeline.QueueTime.Milliseconds(),
+		SeedUploadLimit:        scenario.SeedUploadBytesPerSecond,
+		LeecherUploadLimit:     scenario.LeecherUploadBytesPerSec,
+		LeecherDownloadLimit:   scenario.LeecherDownloadBytesSec,
+		T50Seconds:             percentileDuration(completion, 0.50).Seconds(),
+		T90Seconds:             percentileDuration(completion, 0.90).Seconds(),
+		T100Seconds:            completion[len(completion)-1].Seconds(),
+		CompletionSeconds:      durationsToSeconds(completion),
+		SeedUploadCapacityBps:  scenario.SeedUploadBytesPerSecond * int64(scenario.Seeds),
+		Coverage:               coverage,
 	}
 	for _, seed := range seeds {
 		stats := seed.Stats()
@@ -759,6 +772,26 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		tb,
 		"TORRENT_SWARM_ENDGAME_GRACE_MILLISECONDS",
 		int(scenario.Endgame.DuplicateGrace/time.Millisecond),
+	)) * time.Millisecond
+	scenario.RequestPipeline.Enabled = envBool(
+		tb,
+		"TORRENT_SWARM_REQUEST_PIPELINE",
+		scenario.RequestPipeline.Enabled,
+	)
+	scenario.RequestPipeline.MinRequests = envInt(
+		tb,
+		"TORRENT_SWARM_REQUEST_PIPELINE_MIN",
+		scenario.RequestPipeline.MinRequests,
+	)
+	scenario.RequestPipeline.MaxRequests = envInt(
+		tb,
+		"TORRENT_SWARM_REQUEST_PIPELINE_MAX",
+		scenario.RequestPipeline.MaxRequests,
+	)
+	scenario.RequestPipeline.QueueTime = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_REQUEST_PIPELINE_QUEUE_MILLISECONDS",
+		int(scenario.RequestPipeline.QueueTime/time.Millisecond),
 	)) * time.Millisecond
 	scenario.SeedUploadBytesPerSecond = int64(
 		envInt(tb, "TORRENT_SWARM_SEED_UPLOAD_BPS", int(scenario.SeedUploadBytesPerSecond)),

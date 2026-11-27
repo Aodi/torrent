@@ -163,6 +163,9 @@ type ClientConfig struct {
 	// sent scales with round-trip time, so on a LAN the cost of a steal is near zero and on a
 	// tunnelled path it is not.
 	StealRequestGrace time.Duration
+	// RequestPipeline controls an optional rate-based per-peer request window.
+	// It is disabled by default.
+	RequestPipeline RequestPipelineConfig
 
 	// User-provided Client peer ID. If not present, one is generated automatically.
 	PeerID string
@@ -356,6 +359,7 @@ func NewDefaultClientConfig() *ClientConfig {
 		AcceptPeerConnections:  true,
 		MaxUnverifiedBytes:     64 << 20,
 		StealRequestGrace:      initDurationFromEnv(stealRequestGraceEnvKey, defaultStealRequestGrace),
+		RequestPipeline:        DefaultRequestPipelineConfig(),
 		DialRateLimiter:        rate.NewLimiter(10, 10),
 		PieceHashersPerTorrent: 2,
 
