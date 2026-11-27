@@ -1,0 +1,151 @@
+# Swarm Before/After Benchmark Protocol
+
+This protocol compares the current `master` behavior with each optimization stage.
+The baseline commit is `5548cc3e`. Results are only comparable when the same
+fixture, limits, peer count, scheduler settings, and hardware are used.
+
+## Baseline Rules
+
+1. Run the optimization-disabled build first.
+2. Use the same torrent fixture and piece length for every run.
+3. Disable DHT, PEX, web seeds, and external trackers unless they are the subject
+   of a case.
+4. Pin the benchmark to one tracker topology and seed set.
+5. Record the commit hash, Go version, OS, CPU, and network limits.
+6. Run each case at least three times and use the median for decisions.
+7. Keep raw JSON results and a short summary in the benchmark result directory.
+
+## Comparison Sets
+
+| Set | Configuration |
+| --- | --- |
+| B0 | Baseline, all optimizations disabled |
+| B1 | Seed choker |
+| B2 | Seed choker + optimistic unchoke |
+| B3 | B2 + endgame |
+| B4 | B3 + adaptive request pipeline |
+| B5 | B4 + super seeding experiment |
+| B6 | B4 + optional fair upload scheduler |
+
+Every set uses the same scenario matrix from the test plan.
+
+## Primary Metrics
+
+### Completion
+
+- t50: time until 50 percent of leechers complete;
+- t90: time until 90 percent complete;
+- t100: time until all complete;
+- completion time p50, p90, and maximum across peers.
+
+### Distribution efficiency
+
+- time until the first replica seed exists;
+- time until 4, 8, and 16 partial seeds exist;
+- number of peers with at least one rare piece after fixed intervals;
+- unique piece coverage across the swarm.
+
+### Seed utilization
+
+    seed utilization =
+      seed payload bytes uploaded
+      / (seed upload limit * elapsed time)
+
+Report utilization per seed and aggregate.
+
+### Request efficiency
+
+- useful payload bytes / total payload bytes uploaded;
+- duplicate block bytes / total payload bytes;
+- cancelled bytes / total payload bytes;
+- request timeout rate;
+- reject rate;
+- average and p95 outstanding requests per peer.
+
+### Fairness
+
+- Gini coefficient of peer completion order;
+- p90 completion time / best completion time;
+- upload byte share of top 10 percent of peers.
+
+## Decision Gates
+
+The exact improvement target should be fixed after collecting B0, but the first
+comparison must apply these gates:
+
+- no feature may regress t90 by more than 2 percent without a documented reason;
+- seed utilization must not fall more than 2 percentage points below B0;
+- duplicate payload must remain below 5 percent unless endgame is active;
+- any claimed optimization must improve t90 by at least 10 percent, or reduce
+  duplicate payload by at least 25 percent without worsening t90;
+- fairness improvements are only accepted if t90 does not regress;
+- super seeding must not be enabled by default unless it wins the target matrix
+  and has an acceptable worst-case fallback.
+
+## Stage Comparison
+
+### Seed choker
+
+Compare B0 and B1 directly. Expected result: better seed utilization and lower
+p90 completion time, with no material increase in request rejects.
+
+### Optimistic unchoke
+
+Compare B1 and B2. Expected result: faster discovery of useful peers and fewer
+starved new connections.
+
+### Endgame
+
+Compare B2 and B3. Expected result: lower tail time and fewer stalled final
+blocks; duplicate payload must remain bounded.
+
+### Adaptive pipeline
+
+Compare B3 and B4. Expected result: higher throughput on fast links and fewer
+idle request slots on high-RTT links.
+
+### Super seeding
+
+Compare B4 and B5 only on the single-seed cases. It should reduce duplicate seed
+uploads and improve early piece diversity. If it slows the target all-complete
+time, keep it opt-in and report the tradeoff.
+
+### Fair scheduling
+
+Compare B4 and B6. Accept only if fairness improves and aggregate completion time
+does not regress.
+
+## Output Format
+
+Each run writes JSON with:
+
+~~~json
+{
+  "commit": "...",
+  "configuration": "B2",
+  "scenario": "target",
+  "seed_count": 1,
+  "leecher_count": 50,
+  "runs": [],
+  "median": {},
+  "p90": {}
+}
+~~~
+
+The summary committed with each optimization must include:
+
+- baseline and candidate commit hashes;
+- machine and network setup;
+- scenario;
+- t50/t90/t100;
+- seed utilization;
+- duplicate and timeout rates;
+- fairness metrics;
+- pass/fail decision against the gates.
+
+## Required Follow-Up
+
+The benchmark harness is not part of this documentation commit. It is the first
+implementation milestone and must be committed before any transfer behavior
+changes. Until it exists, optimization results are considered provisional and
+must not change default feature flags.
