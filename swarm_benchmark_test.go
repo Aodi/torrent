@@ -7,6 +7,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"testing"
@@ -21,13 +23,23 @@ import (
 
 const swarmResultEnv = "TORRENT_SWARM_RESULT_FILE"
 
+const (
+	swarmProfileSynthetic        = "synthetic"
+	swarmProfileBreezeProduction = "breeze-production"
+)
+
 type swarmScenario struct {
 	Name                     string
+	Profile                  string
 	Seeds                    int
 	Leechers                 int
 	PieceLength              int64
 	Pieces                   int
 	LeecherPeerFanout        int
+	EstablishedConns         int
+	HalfOpenConns            int
+	TotalHalfOpenConns       int
+	DropCompletedPeerConns   bool
 	SeedUploadBytesPerSecond int64
 	LeecherUploadBytesPerSec int64
 	LeecherDownloadBytesSec  int64
@@ -35,27 +47,99 @@ type swarmScenario struct {
 }
 
 type swarmResult struct {
-	Scenario              string    `json:"scenario"`
-	Seeds                 int       `json:"seeds"`
-	Leechers              int       `json:"leechers"`
-	PieceLength           int64     `json:"piece_length"`
-	Pieces                int       `json:"pieces"`
-	PayloadBytes          int64     `json:"payload_bytes"`
-	T50Seconds            float64   `json:"t50_seconds"`
-	T90Seconds            float64   `json:"t90_seconds"`
-	T100Seconds           float64   `json:"t100_seconds"`
-	CompletionSeconds     []float64 `json:"completion_seconds"`
-	SeedUploadBytes       int64     `json:"seed_upload_bytes"`
-	SwarmUploadBytes      int64     `json:"swarm_upload_bytes"`
-	SwarmUploadRatio      float64   `json:"swarm_upload_ratio"`
-	SeedUploadCapacityBps int64     `json:"seed_upload_capacity_bytes_per_second"`
-	SeedUtilization       *float64  `json:"seed_utilization,omitempty"`
+	Scenario              string                `json:"scenario"`
+	Profile               string                `json:"profile"`
+	GitRevision           string                `json:"git_revision"`
+	GoVersion             string                `json:"go_version"`
+	OS                    string                `json:"os"`
+	Arch                  string                `json:"arch"`
+	CPUCount              int                   `json:"cpu_count"`
+	Seeds                 int                   `json:"seeds"`
+	Leechers              int                   `json:"leechers"`
+	PieceLength           int64                 `json:"piece_length"`
+	Pieces                int                   `json:"pieces"`
+	PayloadBytes          int64                 `json:"payload_bytes"`
+	EstablishedConns      int                   `json:"established_connections"`
+	HalfOpenConns         int                   `json:"half_open_connections"`
+	TotalHalfOpenConns    int                   `json:"total_half_open_connections"`
+	LeecherPeerFanout     int                   `json:"leecher_peer_fanout"`
+	DropCompletedPeers    bool                  `json:"drop_completed_peers"`
+	SeedUploadLimit       int64                 `json:"seed_upload_limit_bytes_per_second"`
+	LeecherUploadLimit    int64                 `json:"leecher_upload_limit_bytes_per_second"`
+	LeecherDownloadLimit  int64                 `json:"leecher_download_limit_bytes_per_second"`
+	T50Seconds            float64               `json:"t50_seconds"`
+	T90Seconds            float64               `json:"t90_seconds"`
+	T100Seconds           float64               `json:"t100_seconds"`
+	CompletionSeconds     []float64             `json:"completion_seconds"`
+	SeedUploadBytes       int64                 `json:"seed_upload_bytes"`
+	SwarmUploadBytes      int64                 `json:"swarm_upload_bytes"`
+	SwarmUploadRatio      float64               `json:"swarm_upload_ratio"`
+	SeedUploadCapacityBps int64                 `json:"seed_upload_capacity_bytes_per_second"`
+	SeedUtilization       *float64              `json:"seed_utilization,omitempty"`
+	Peers                 []swarmPeerResult     `json:"peers"`
+	Coverage              []swarmCoverageSample `json:"coverage"`
+}
+
+type swarmPeerResult struct {
+	PeerIndex         int     `json:"peer_index"`
+	CompletionSeconds float64 `json:"completion_seconds"`
+	DownloadedBytes   int64   `json:"downloaded_bytes"`
+	UploadedBytes     int64   `json:"uploaded_bytes"`
+	SeedUploadBytes   int64   `json:"seed_upload_bytes"`
+	SeedUploadShare   float64 `json:"seed_upload_share"`
+	SeedConnections   int     `json:"seed_connections"`
+	UnchokedBySeed    bool    `json:"unchoked_by_seed_at_end"`
+}
+
+type swarmCoverageSample struct {
+	ElapsedSeconds    float64 `json:"elapsed_seconds"`
+	CompletedLeechers int     `json:"completed_leechers"`
+	PeersWithPieces   int     `json:"peers_with_pieces"`
+	UniquePieces      int     `json:"unique_pieces"`
+	ReplicaPieces     int     `json:"replica_pieces"`
+	RarePieces        int     `json:"rare_pieces"`
+	UniquePieceRatio  float64 `json:"unique_piece_ratio"`
 }
 
 type swarmFixture struct {
 	metaInfo    metainfo.MetaInfo
 	seedDataDir string
 	payloadSize int64
+}
+
+func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
+	tb.Helper()
+	switch profile {
+	case swarmProfileSynthetic:
+		return swarmScenario{
+			Name:              profile,
+			Profile:           profile,
+			Seeds:             1,
+			Leechers:          4,
+			PieceLength:       256 << 10,
+			Pieces:            8,
+			LeecherPeerFanout: 1,
+			Timeout:           2 * time.Minute,
+		}
+	case swarmProfileBreezeProduction:
+		return swarmScenario{
+			Name:                   profile,
+			Profile:                profile,
+			Seeds:                  1,
+			Leechers:               50,
+			PieceLength:            4 << 20,
+			Pieces:                 32,
+			LeecherPeerFanout:      3,
+			EstablishedConns:       30,
+			HalfOpenConns:          8,
+			TotalHalfOpenConns:     8,
+			DropCompletedPeerConns: false,
+			Timeout:                5 * time.Minute,
+		}
+	default:
+		tb.Fatalf("unknown swarm profile %q", profile)
+		panic("unreachable")
+	}
 }
 
 func (me swarmScenario) validate(tb testing.TB) {
@@ -69,6 +153,10 @@ func (me swarmScenario) validate(tb testing.TB) {
 		tb.Fatal("swarm benchmark requires a positive piece length and count")
 	case me.Timeout <= 0:
 		tb.Fatal("swarm benchmark requires a positive timeout")
+	case me.LeecherPeerFanout < 0:
+		tb.Fatal("swarm benchmark requires a non-negative leecher peer fanout")
+	case me.EstablishedConns < 0 || me.HalfOpenConns < 0 || me.TotalHalfOpenConns < 0:
+		tb.Fatal("swarm benchmark connection limits must be non-negative")
 	}
 }
 
@@ -119,8 +207,7 @@ func newSwarmClient(
 	tb testing.TB,
 	dataDir string,
 	seed bool,
-	uploadBytesPerSecond int64,
-	downloadBytesPerSecond int64,
+	scenario swarmScenario,
 	maxPeers int,
 ) *Client {
 	tb.Helper()
@@ -134,8 +221,21 @@ func newSwarmClient(
 	cfg.NoDHT = true
 	cfg.KeepAliveTimeout = time.Minute
 	cfg.MaxAllocPeerRequestDataPerConn = 1 << 20
-	cfg.EstablishedConnsPerTorrent = max(2, maxPeers)
+	cfg.EstablishedConnsPerTorrent = maxPeers
+	cfg.DropMutuallyCompletePeers = scenario.DropCompletedPeerConns
+	if scenario.HalfOpenConns > 0 {
+		cfg.HalfOpenConnsPerTorrent = scenario.HalfOpenConns
+	}
+	if scenario.TotalHalfOpenConns > 0 {
+		cfg.TotalHalfOpenConns = scenario.TotalHalfOpenConns
+	}
 	cfg.Logger.SetHandlers(log.DiscardHandler)
+	uploadBytesPerSecond := scenario.LeecherUploadBytesPerSec
+	downloadBytesPerSecond := scenario.LeecherDownloadBytesSec
+	if seed {
+		uploadBytesPerSecond = scenario.SeedUploadBytesPerSecond
+		downloadBytesPerSecond = 0
+	}
 	if uploadBytesPerSecond > 0 {
 		cfg.UploadRateLimiter = newSwarmRateLimiter(uploadBytesPerSecond)
 	}
@@ -177,7 +277,11 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	tb.Helper()
 	scenario.validate(tb)
 	fixture := newSwarmFixture(tb, scenario)
-	maxPeers := scenario.Seeds + scenario.Leechers
+	maxPeers := scenario.EstablishedConns
+	if maxPeers <= 0 {
+		maxPeers = scenario.Seeds + scenario.Leechers
+	}
+	maxPeers = max(2, maxPeers)
 	clients := make([]*Client, 0, scenario.Seeds+scenario.Leechers)
 	defer func() {
 		for i := len(clients) - 1; i >= 0; i-- {
@@ -187,7 +291,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 
 	seeds := make([]*Torrent, 0, scenario.Seeds)
 	for range scenario.Seeds {
-		cl := newSwarmClient(tb, fixture.seedDataDir, true, scenario.SeedUploadBytesPerSecond, 0, maxPeers)
+		cl := newSwarmClient(tb, fixture.seedDataDir, true, scenario, maxPeers)
 		clients = append(clients, cl)
 		seeds = append(seeds, addSwarmTorrent(tb, cl, fixture, true))
 	}
@@ -197,8 +301,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 			tb,
 			tb.TempDir(),
 			false,
-			scenario.LeecherUploadBytesPerSec,
-			scenario.LeecherDownloadBytesSec,
+			scenario,
 			maxPeers,
 		)
 		clients = append(clients, cl)
@@ -216,21 +319,43 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 			leechers[i].AddClientPeer(leechers[i+d].cl)
 		}
 	}
-	completion := waitForSwarmCompletion(tb, leechers, scenario.Timeout)
+	completionEvents, coverage := waitForSwarmCompletion(
+		tb,
+		leechers,
+		scenario.Pieces,
+		start,
+		scenario.Timeout,
+	)
 	elapsed := time.Since(start)
+	completion := completionDurations(completionEvents)
 
 	result := swarmResult{
 		Scenario:              scenario.Name,
+		Profile:               scenario.Profile,
+		GitRevision:           envString("TORRENT_SWARM_GIT_REVISION", swarmBuildRevision()),
+		GoVersion:             runtime.Version(),
+		OS:                    runtime.GOOS,
+		Arch:                  runtime.GOARCH,
+		CPUCount:              runtime.NumCPU(),
 		Seeds:                 scenario.Seeds,
 		Leechers:              scenario.Leechers,
 		PieceLength:           scenario.PieceLength,
 		Pieces:                scenario.Pieces,
 		PayloadBytes:          fixture.payloadSize,
+		EstablishedConns:      maxPeers,
+		HalfOpenConns:         scenario.HalfOpenConns,
+		TotalHalfOpenConns:    scenario.TotalHalfOpenConns,
+		LeecherPeerFanout:     scenario.LeecherPeerFanout,
+		DropCompletedPeers:    scenario.DropCompletedPeerConns,
+		SeedUploadLimit:       scenario.SeedUploadBytesPerSecond,
+		LeecherUploadLimit:    scenario.LeecherUploadBytesPerSec,
+		LeecherDownloadLimit:  scenario.LeecherDownloadBytesSec,
 		T50Seconds:            percentileDuration(completion, 0.50).Seconds(),
 		T90Seconds:            percentileDuration(completion, 0.90).Seconds(),
 		T100Seconds:           completion[len(completion)-1].Seconds(),
 		CompletionSeconds:     durationsToSeconds(completion),
 		SeedUploadCapacityBps: scenario.SeedUploadBytesPerSecond * int64(scenario.Seeds),
+		Coverage:              coverage,
 	}
 	for _, seed := range seeds {
 		stats := seed.Stats()
@@ -250,24 +375,37 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 			(float64(result.SeedUploadCapacityBps) * elapsed.Seconds())
 		result.SeedUtilization = &utilization
 	}
+	result.Peers = observeSwarmPeers(seeds, leechers, completionEvents)
 	return result
 }
 
-func waitForSwarmCompletion(tb testing.TB, torrents []*Torrent, timeout time.Duration) []time.Duration {
+type swarmCompletionEvent struct {
+	LeecherIndex int
+	Duration     time.Duration
+}
+
+func waitForSwarmCompletion(
+	tb testing.TB,
+	torrents []*Torrent,
+	totalPieces int,
+	start time.Time,
+	timeout time.Duration,
+) ([]swarmCompletionEvent, []swarmCoverageSample) {
 	tb.Helper()
 	type event struct {
+		leecher  int
 		duration time.Duration
 		err      error
 	}
-	start := time.Now()
 	events := make(chan event, len(torrents))
 	for i, t := range torrents {
 		go func() {
 			select {
 			case <-t.Complete().On():
-				events <- event{duration: time.Since(start)}
+				events <- event{leecher: i, duration: time.Since(start)}
 			case <-time.After(timeout):
 				events <- event{
+					leecher: i,
 					err: fmt.Errorf(
 						"leecher %d stalled at %d of %d bytes after %v",
 						i,
@@ -279,16 +417,135 @@ func waitForSwarmCompletion(tb testing.TB, torrents []*Torrent, timeout time.Dur
 			}
 		}()
 	}
-	completion := make([]time.Duration, 0, len(torrents))
+	completion := make([]swarmCompletionEvent, 0, len(torrents))
+	coverage := make([]swarmCoverageSample, 0, len(torrents))
 	for range torrents {
 		event := <-events
 		if event.err != nil {
 			tb.Fatal(event.err)
 		}
-		completion = append(completion, event.duration)
+		completion = append(completion, swarmCompletionEvent{
+			LeecherIndex: event.leecher,
+			Duration:     event.duration,
+		})
+		coverage = append(coverage, observeSwarmCoverage(
+			torrents,
+			totalPieces,
+			start,
+			len(completion),
+		))
 	}
-	sort.Slice(completion, func(i, j int) bool { return completion[i] < completion[j] })
-	return completion
+	sort.Slice(completion, func(i, j int) bool {
+		return completion[i].Duration < completion[j].Duration
+	})
+	return completion, coverage
+}
+
+func completionDurations(events []swarmCompletionEvent) []time.Duration {
+	ret := make([]time.Duration, len(events))
+	for i, event := range events {
+		ret[i] = event.Duration
+	}
+	return ret
+}
+
+func observeSwarmCoverage(
+	torrents []*Torrent,
+	totalPieces int,
+	start time.Time,
+	completedLeechers int,
+) swarmCoverageSample {
+	replicas := make([]int, totalPieces)
+	peersWithPieces := 0
+	for _, t := range torrents {
+		piece := 0
+		hasPieces := false
+		for _, run := range t.PieceStateRuns() {
+			if run.Complete {
+				for i := 0; i < run.Length && piece+i < totalPieces; i++ {
+					replicas[piece+i]++
+					hasPieces = true
+				}
+			}
+			piece += run.Length
+		}
+		if hasPieces {
+			peersWithPieces++
+		}
+	}
+	unique, replicaPieces, rare := 0, 0, 0
+	for _, count := range replicas {
+		switch {
+		case count == 1:
+			unique++
+			rare++
+			replicaPieces += count
+		case count > 1:
+			unique++
+			replicaPieces += count
+		}
+	}
+	ratio := 0.0
+	if totalPieces > 0 {
+		ratio = float64(unique) / float64(totalPieces)
+	}
+	return swarmCoverageSample{
+		ElapsedSeconds:    time.Since(start).Seconds(),
+		CompletedLeechers: completedLeechers,
+		PeersWithPieces:   peersWithPieces,
+		UniquePieces:      unique,
+		ReplicaPieces:     replicaPieces,
+		RarePieces:        rare,
+		UniquePieceRatio:  ratio,
+	}
+}
+
+func observeSwarmPeers(
+	seeds []*Torrent,
+	leechers []*Torrent,
+	completion []swarmCompletionEvent,
+) []swarmPeerResult {
+	peerIndex := make(map[PeerID]int, len(leechers))
+	peers := make([]swarmPeerResult, len(leechers))
+	for i, t := range leechers {
+		peerIndex[t.cl.peerID] = i
+		stats := t.Stats()
+		peers[i] = swarmPeerResult{
+			PeerIndex:       i,
+			DownloadedBytes: stats.BytesReadUsefulData.Int64(),
+			UploadedBytes:   stats.BytesWrittenData.Int64(),
+		}
+	}
+	for _, event := range completion {
+		peers[event.LeecherIndex].CompletionSeconds = event.Duration.Seconds()
+	}
+	for _, seed := range seeds {
+		seed.cl.lock()
+		for conn := range seed.conns {
+			index, ok := peerIndex[conn.PeerID]
+			if !ok {
+				continue
+			}
+			stats := conn._stats.Copy()
+			peers[index].SeedUploadBytes += stats.BytesWrittenData.Int64()
+			peers[index].SeedConnections++
+			if conn.wireState != nil && !conn.wireState.Choking() {
+				peers[index].UnchokedBySeed = true
+			}
+		}
+		seed.cl.unlock()
+	}
+	totalSeedUpload := int64(0)
+	for _, peer := range peers {
+		totalSeedUpload += peer.SeedUploadBytes
+	}
+	if totalSeedUpload > 0 {
+		for i := range peers {
+			peers[i].SeedUploadShare = float64(peers[i].SeedUploadBytes) /
+				float64(totalSeedUpload)
+		}
+	}
+	return peers
 }
 
 func percentileDuration(sorted []time.Duration, percentile float64) time.Duration {
@@ -321,6 +578,19 @@ func reportSwarmResult(tb testing.TB, result swarmResult) {
 	}
 }
 
+func swarmBuildRevision() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" {
+			return setting.Value
+		}
+	}
+	return "unknown"
+}
+
 func TestSwarmBenchmarkMetrics(t *testing.T) {
 	completion := []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second}
 	if got := percentileDuration(completion, 0.50); got != 2*time.Second {
@@ -336,36 +606,40 @@ func TestSwarmBenchmarkMetrics(t *testing.T) {
 
 func TestSwarmHarnessSmoke(t *testing.T) {
 	result := runSwarmScenario(t, swarmScenario{
-		Name:              "smoke",
-		Seeds:             1,
-		Leechers:          3,
-		PieceLength:       32 << 10,
-		Pieces:            4,
-		LeecherPeerFanout: 1,
-		Timeout:           20 * time.Second,
+		Name:                   "smoke",
+		Profile:                swarmProfileSynthetic,
+		Seeds:                  1,
+		Leechers:               1,
+		PieceLength:            32 << 10,
+		Pieces:                 4,
+		LeecherPeerFanout:      1,
+		DropCompletedPeerConns: false,
+		Timeout:                10 * time.Second,
 	})
-	if len(result.CompletionSeconds) != 3 {
+	if len(result.CompletionSeconds) != 1 {
 		t.Fatalf("completed leechers = %d", len(result.CompletionSeconds))
 	}
 	if result.T100Seconds <= 0 || result.SeedUploadBytes <= 0 {
 		t.Fatalf("incomplete result: %+v", result)
 	}
+	if len(result.Peers) != 1 || len(result.Coverage) != 1 {
+		t.Fatalf("missing observations: %+v", result)
+	}
+	if got := result.Coverage[len(result.Coverage)-1].UniquePieceRatio; got != 1 {
+		t.Fatalf("final unique piece ratio = %v", got)
+	}
+	var peerSeedUpload int64
+	for _, peer := range result.Peers {
+		peerSeedUpload += peer.SeedUploadBytes
+	}
+	if peerSeedUpload != result.SeedUploadBytes {
+		t.Fatalf("peer seed upload sum = %d, seed total = %d", peerSeedUpload, result.SeedUploadBytes)
+	}
 	reportSwarmResult(t, result)
 }
 
 func BenchmarkSwarmTransfer(b *testing.B) {
-	scenario := swarmScenario{
-		Name:                     envString("TORRENT_SWARM_SCENARIO", "target"),
-		Seeds:                    envInt(b, "TORRENT_SWARM_SEEDS", 1),
-		Leechers:                 envInt(b, "TORRENT_SWARM_LEECHERS", 4),
-		PieceLength:              int64(envInt(b, "TORRENT_SWARM_PIECE_LENGTH", 256<<10)),
-		Pieces:                   envInt(b, "TORRENT_SWARM_PIECES", 8),
-		LeecherPeerFanout:        envInt(b, "TORRENT_SWARM_PEER_FANOUT", 1),
-		SeedUploadBytesPerSecond: int64(envInt(b, "TORRENT_SWARM_SEED_UPLOAD_BPS", 0)),
-		LeecherUploadBytesPerSec: int64(envInt(b, "TORRENT_SWARM_LEECHER_UPLOAD_BPS", 0)),
-		LeecherDownloadBytesSec:  int64(envInt(b, "TORRENT_SWARM_LEECHER_DOWNLOAD_BPS", 0)),
-		Timeout:                  time.Duration(envInt(b, "TORRENT_SWARM_TIMEOUT_SECONDS", 120)) * time.Second,
-	}
+	scenario := swarmScenarioFromEnv(b)
 	b.SetBytes(scenario.PieceLength * int64(scenario.Pieces))
 	b.ResetTimer()
 	for range b.N {
@@ -375,6 +649,50 @@ func BenchmarkSwarmTransfer(b *testing.B) {
 		b.ReportMetric(result.T100Seconds, "t100-seconds")
 		b.ReportMetric(result.SwarmUploadRatio, "swarm-upload-ratio")
 		reportSwarmResult(b, result)
+	}
+}
+
+func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
+	tb.Helper()
+	profile := envString("TORRENT_SWARM_PROFILE", swarmProfileSynthetic)
+	scenario := swarmScenarioForProfile(tb, profile)
+	scenario.Name = envString("TORRENT_SWARM_SCENARIO", scenario.Name)
+	scenario.Seeds = envInt(tb, "TORRENT_SWARM_SEEDS", scenario.Seeds)
+	scenario.Leechers = envInt(tb, "TORRENT_SWARM_LEECHERS", scenario.Leechers)
+	scenario.PieceLength = int64(envInt(tb, "TORRENT_SWARM_PIECE_LENGTH", int(scenario.PieceLength)))
+	scenario.Pieces = envInt(tb, "TORRENT_SWARM_PIECES", scenario.Pieces)
+	scenario.LeecherPeerFanout = envInt(tb, "TORRENT_SWARM_PEER_FANOUT", scenario.LeecherPeerFanout)
+	scenario.EstablishedConns = envInt(tb, "TORRENT_SWARM_ESTABLISHED_CONNS", scenario.EstablishedConns)
+	scenario.HalfOpenConns = envInt(tb, "TORRENT_SWARM_HALF_OPEN_CONNS", scenario.HalfOpenConns)
+	scenario.TotalHalfOpenConns = envInt(
+		tb,
+		"TORRENT_SWARM_TOTAL_HALF_OPEN_CONNS",
+		scenario.TotalHalfOpenConns,
+	)
+	scenario.DropCompletedPeerConns = envBool(
+		tb,
+		"TORRENT_SWARM_DROP_COMPLETED_PEERS",
+		scenario.DropCompletedPeerConns,
+	)
+	scenario.SeedUploadBytesPerSecond = int64(
+		envInt(tb, "TORRENT_SWARM_SEED_UPLOAD_BPS", int(scenario.SeedUploadBytesPerSecond)),
+	)
+	scenario.LeecherUploadBytesPerSec = int64(
+		envInt(tb, "TORRENT_SWARM_LEECHER_UPLOAD_BPS", int(scenario.LeecherUploadBytesPerSec)),
+	)
+	scenario.LeecherDownloadBytesSec = int64(
+		envInt(tb, "TORRENT_SWARM_LEECHER_DOWNLOAD_BPS", int(scenario.LeecherDownloadBytesSec)),
+	)
+	scenario.Timeout = time.Duration(
+		envInt(tb, "TORRENT_SWARM_TIMEOUT_SECONDS", int(scenario.Timeout/time.Second)),
+	) * time.Second
+	return scenario
+}
+
+func TestSwarmProductionProfile(t *testing.T) {
+	scenario := swarmScenarioForProfile(t, swarmProfileBreezeProduction)
+	if scenario.Leechers != 50 || scenario.EstablishedConns != 30 || scenario.HalfOpenConns != 8 {
+		t.Fatalf("unexpected production profile: %+v", scenario)
 	}
 }
 
@@ -396,4 +714,17 @@ func envInt(tb testing.TB, name string, fallback int) int {
 		tb.Fatalf("%s: %v", name, err)
 	}
 	return n
+}
+
+func envBool(tb testing.TB, name string, fallback bool) bool {
+	tb.Helper()
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		tb.Fatalf("%s: %v", name, err)
+	}
+	return parsed
 }

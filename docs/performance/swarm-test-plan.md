@@ -61,9 +61,12 @@ The benchmark harness is the first implementation commit. It must support:
 - configurable leecher count;
 - configurable upload/download limits; RTT is supplied by external network
   shaping when a scenario requires non-loopback latency;
+- a synthetic profile and a Breeze production profile with production
+  connection limits;
 - fixed torrent fixture and piece length;
 - feature flags for every optimization;
 - deterministic completion timestamps;
+- per-peer upload attribution and piece-coverage snapshots;
 - JSON output for machine comparison.
 
 The harness must fail with a nonzero status on missing peers, inconsistent byte
@@ -137,8 +140,8 @@ Focused test runs:
     go test -run TestRequestPipeline ./...
     go test -run TestSuperSeed ./...
 
-Benchmark runs will be added by the harness milestone and recorded in the
-before-after protocol document.
+Benchmark runs and environment overrides are documented in the before-after
+protocol document.
 
 ## Commit Gates
 

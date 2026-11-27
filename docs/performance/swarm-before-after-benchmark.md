@@ -39,20 +39,31 @@ Configuration is supplied through environment variables:
 
 | Variable | Meaning |
 | --- | --- |
+| `TORRENT_SWARM_PROFILE` | `synthetic` or `breeze-production` |
 | `TORRENT_SWARM_SCENARIO` | Result label |
 | `TORRENT_SWARM_SEEDS` | Full seed count |
 | `TORRENT_SWARM_LEECHERS` | Leecher count |
 | `TORRENT_SWARM_PIECE_LENGTH` | Piece length in bytes |
 | `TORRENT_SWARM_PIECES` | Piece count |
 | `TORRENT_SWARM_PEER_FANOUT` | Forward leecher-to-leecher links |
+| `TORRENT_SWARM_ESTABLISHED_CONNS` | Per-torrent established connection limit |
+| `TORRENT_SWARM_HALF_OPEN_CONNS` | Per-torrent half-open limit |
+| `TORRENT_SWARM_TOTAL_HALF_OPEN_CONNS` | Client-wide half-open limit |
+| `TORRENT_SWARM_DROP_COMPLETED_PEERS` | Drop connections after both sides complete |
 | `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |
 | `TORRENT_SWARM_TIMEOUT_SECONDS` | Per-run completion timeout |
 | `TORRENT_SWARM_RESULT_FILE` | Optional JSON result path |
+| `TORRENT_SWARM_GIT_REVISION` | Optional revision override for result metadata |
 
 The harness uses loopback TCP. Apply RTT or packet-loss shaping outside the test
 process so the result includes the intended network conditions.
+
+The synthetic profile is a quick correctness check. The `breeze-production`
+profile uses a 30-connection torrent limit, eight half-open connections, a 4 MiB
+piece size, and 50 leechers. Result JSON includes build/platform metadata,
+per-peer seed upload attribution, and piece coverage samples.
 
 ## Primary Metrics
 
@@ -146,14 +157,14 @@ Each run writes JSON with:
 
 ~~~json
 {
-  "commit": "...",
-  "configuration": "B2",
   "scenario": "target",
-  "seed_count": 1,
-  "leecher_count": 50,
-  "runs": [],
-  "median": {},
-  "p90": {}
+  "profile": "breeze-production",
+  "git_revision": "...",
+  "t90_seconds": 0.0,
+  "seed_upload_bytes": 0,
+  "swarm_upload_ratio": 0.0,
+  "peers": [],
+  "coverage": []
 }
 ~~~
 
@@ -170,7 +181,7 @@ The summary committed with each optimization must include:
 
 ## Required Follow-Up
 
-The benchmark harness is not part of this documentation commit. It is the first
-implementation milestone and must be committed before any transfer behavior
-changes. Until it exists, optimization results are considered provisional and
-must not change default feature flags.
+The benchmark harness and production profile have landed. The next implementation
+milestone is the feature-disabled seed choker state machine. Benchmark results
+remain provisional until the production profile has been run repeatedly with
+external network shaping.
