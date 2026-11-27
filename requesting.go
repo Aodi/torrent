@@ -363,7 +363,7 @@ func (p *PeerConn) updateRequestsWithReason(reason updateRequestReason) {
 	// called with this reason?
 	p.needRequestUpdate = ""
 	p.lastRequestUpdate = time.Now()
-	if enableUpdateRequestsTimer {
+	if p.updateRequestsTimer != nil {
 		p.updateRequestsTimer.Reset(updateRequestsTimerDuration)
 	}
 }
@@ -513,3 +513,7 @@ const (
 	updateRequestsTimerDuration = 3 * time.Second
 	enableUpdateRequestsTimer   = false
 )
+
+func requestUpdateDue(now, last time.Time, interval time.Duration) bool {
+	return last.IsZero() || now.Sub(last) >= interval
+}

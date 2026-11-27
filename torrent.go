@@ -195,6 +195,8 @@ type Torrent struct {
 	requestState map[RequestIndex]requestState
 	// Number of duplicate block requests issued during bounded endgame.
 	endgameDuplicateRequests int
+	// Number of times a peer's stalled requests were released for another peer to retry.
+	requestStallTimeouts int
 	// Chunks we've written to since the corresponding piece was last checked.
 	dirtyChunks typedRoaring.Bitmap[RequestIndex]
 

@@ -45,6 +45,7 @@ type swarmScenario struct {
 	SeedChoker               SeedChokerConfig
 	Endgame                  EndgameConfig
 	RequestPipeline          RequestPipelineConfig
+	RequestStallTimeout      time.Duration
 	SuperSeeding             bool
 	SuperSeedingConfig       SuperSeedingConfig
 	SeedUploadBytesPerSecond int64
@@ -82,6 +83,8 @@ type swarmResult struct {
 	RequestPipelineMin     int                   `json:"request_pipeline_min"`
 	RequestPipelineMax     int                   `json:"request_pipeline_max"`
 	RequestPipelineQueue   int64                 `json:"request_pipeline_queue_millis"`
+	RequestStallTimeout    int64                 `json:"request_stall_timeout_millis"`
+	RequestStallTimeouts   int                   `json:"request_stall_timeouts"`
 	SuperSeedingEnabled    bool                  `json:"super_seeding_enabled"`
 	SuperSeedingPieces     int                   `json:"super_seeding_pieces_per_peer"`
 	SeedUploadLimit        int64                 `json:"seed_upload_limit_bytes_per_second"`
@@ -256,6 +259,7 @@ func newSwarmClient(
 	cfg.SeedChoker = scenario.SeedChoker
 	cfg.Endgame = scenario.Endgame
 	cfg.RequestPipeline = scenario.RequestPipeline
+	cfg.RequestStallTimeout = scenario.RequestStallTimeout
 	if scenario.HalfOpenConns > 0 {
 		cfg.HalfOpenConnsPerTorrent = scenario.HalfOpenConns
 	}
@@ -401,6 +405,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		RequestPipelineMin:     scenario.RequestPipeline.MinRequests,
 		RequestPipelineMax:     scenario.RequestPipeline.MaxRequests,
 		RequestPipelineQueue:   scenario.RequestPipeline.QueueTime.Milliseconds(),
+		RequestStallTimeout:    scenario.RequestStallTimeout.Milliseconds(),
 		SuperSeedingEnabled:    scenario.SuperSeeding,
 		SuperSeedingPieces:     scenario.SuperSeedingConfig.PiecesPerPeer,
 		SeedUploadLimit:        scenario.SeedUploadBytesPerSecond,
@@ -423,6 +428,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		result.SwarmUploadBytes += stats.BytesWrittenData.Int64()
 		leecher.cl.rLock()
 		result.EndgameDuplicates += leecher.endgameDuplicateRequests
+		result.RequestStallTimeouts += leecher.requestStallTimeouts
 		leecher.cl.rUnlock()
 	}
 	ideal := fixture.payloadSize * int64(scenario.Leechers)
@@ -875,6 +881,11 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		tb,
 		"TORRENT_SWARM_REQUEST_PIPELINE_QUEUE_MILLISECONDS",
 		int(scenario.RequestPipeline.QueueTime/time.Millisecond),
+	)) * time.Millisecond
+	scenario.RequestStallTimeout = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_REQUEST_STALL_TIMEOUT_MILLISECONDS",
+		int(scenario.RequestStallTimeout/time.Millisecond),
 	)) * time.Millisecond
 	scenario.SuperSeeding = envBool(tb, "TORRENT_SWARM_SUPER_SEEDING", scenario.SuperSeeding)
 	scenario.SuperSeedingConfig.PiecesPerPeer = envInt(

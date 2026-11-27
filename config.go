@@ -166,6 +166,10 @@ type ClientConfig struct {
 	// RequestPipeline controls an optional rate-based per-peer request window.
 	// It is disabled by default.
 	RequestPipeline RequestPipelineConfig
+	// RequestStallTimeout cancels all outstanding requests from a peer after it has made no useful
+	// download progress for this duration. This releases request ownership so another peer can
+	// serve the blocks. Zero disables the watchdog for compatibility.
+	RequestStallTimeout time.Duration
 
 	// User-provided Client peer ID. If not present, one is generated automatically.
 	PeerID string
@@ -360,6 +364,7 @@ func NewDefaultClientConfig() *ClientConfig {
 		MaxUnverifiedBytes:     64 << 20,
 		StealRequestGrace:      initDurationFromEnv(stealRequestGraceEnvKey, defaultStealRequestGrace),
 		RequestPipeline:        DefaultRequestPipelineConfig(),
+		RequestStallTimeout:    0,
 		DialRateLimiter:        rate.NewLimiter(10, 10),
 		PieceHashersPerTorrent: 2,
 

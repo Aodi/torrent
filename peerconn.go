@@ -1896,7 +1896,9 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 	for _, f := range cn.callbacks.SentRequest {
 		f(PeerRequestEvent{cn.peerPtr(), ppReq})
 	}
-	return cn._request(ppReq), nil
+	more = cn._request(ppReq)
+	cn.armRequestStallTimerLocked()
+	return more, nil
 }
 
 func (me *PeerConn) cancel(r RequestIndex) {
@@ -1952,6 +1954,7 @@ func (c *PeerConn) onDeletedRequest(r RequestIndex) {
 	}
 	c.updateExpectingChunks()
 	c.t.removeRequestHolder(r, c)
+	c.noteRequestWithoutProgress()
 }
 
 // Our request and cancel indexes, for the request strategy.

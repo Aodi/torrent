@@ -71,6 +71,8 @@ type (
 		// Stuff controlled by the local peer.
 		needRequestUpdate     updateRequestReason
 		updateRequestsTimer   *releasedTimer
+		requestStallTimer     *releasedTimer
+		requestProgressAt     time.Time
 		lastRequestUpdate     time.Time
 		peakRequests          maxRequests
 		adaptiveRequestWindow int
@@ -113,6 +115,7 @@ const (
 const (
 	peerUpdateRequestsPeerCancelReason   updateRequestReason = "Peer.cancel"
 	peerUpdateRequestsRemoteRejectReason updateRequestReason = "Peer.remoteRejectedRequest"
+	peerUpdateRequestsRequestStallReason updateRequestReason = "Peer.requestStall"
 )
 
 // Returns the Torrent a Peer belongs to. Shouldn't change for the lifetime of the Peer. May be nil
@@ -217,6 +220,9 @@ func (p *Peer) close() {
 	}
 	if p.updateRequestsTimer != nil {
 		p.updateRequestsTimer.Stop()
+	}
+	if p.requestStallTimer != nil {
+		p.requestStallTimer.Stop()
 	}
 	// Before onClose, which drops a PeerConn's wireState and removes it from the Torrent.
 	if p.t != nil {
@@ -426,6 +432,9 @@ func (c *Peer) receiveChunkPrologue(msg *pp.Message) (_ *pendingChunkWrite, err 
 	}
 	c.lastUsefulChunkReceived = time.Now()
 	c.updateAdaptiveRequestWindow()
+	if cn, ok := c.legacyPeerImpl.(*PeerConn); ok {
+		cn.noteRequestProgress()
+	}
 
 	// Record that the chunk hasn't been written yet before we do anything with it.
 	pw := piece.incrementPendingWrites()

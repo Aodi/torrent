@@ -1294,6 +1294,7 @@ func (t *Torrent) runHandshookConn(pc *PeerConn) error {
 	pc.startMessageWriter()
 	pc.sendInitialMessages()
 	pc.initUpdateRequestsTimer()
+	pc.initRequestStallTimer()
 
 	for _, cb := range pc.callbacks.StatusUpdated {
 		cb(StatusUpdatedEvent{
@@ -1322,7 +1323,7 @@ func (p *PeerConn) initUpdateRequestsTimer() {
 			panic(p.updateRequestsTimer)
 		}
 	}
-	if enableUpdateRequestsTimer {
+	if enableUpdateRequestsTimer || p.cl.config.RequestStallTimeout > 0 {
 		p.updateRequestsTimer = newReleasedTimer(math.MaxInt64, p.updateRequestsTimerFunc)
 	}
 }
@@ -1335,14 +1336,13 @@ func (c *PeerConn) updateRequestsTimerFunc() {
 	if c.closed.IsSet() {
 		return
 	}
-	if c.isLowOnRequests() {
-		// If there are no outstanding requests, then a request update should have already run.
+	if !c.isLowOnRequests() {
+		c.updateRequestsTimer.Reset(updateRequestsTimerDuration)
 		return
 	}
-	if d := time.Since(c.lastRequestUpdate); d < updateRequestsTimerDuration {
-		// These should be benign, Timer.Stop doesn't guarantee that its function won't run if it's
-		// already been fired.
-		torrent.Add("spurious timer requests updates", 1)
+	now := time.Now()
+	if !requestUpdateDue(now, c.lastRequestUpdate, updateRequestsTimerDuration) {
+		c.updateRequestsTimer.Reset(updateRequestsTimerDuration - now.Sub(c.lastRequestUpdate))
 		return
 	}
 	c.onNeedUpdateRequests(peerUpdateRequestsTimerReason)
