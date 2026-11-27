@@ -17,6 +17,16 @@ func requestStallExpired(
 		now.Sub(progressAt) >= timeout
 }
 
+func requestStallShouldCancel(
+	now time.Time,
+	progressAt time.Time,
+	timeout time.Duration,
+	hasOutstanding bool,
+	peerChoking bool,
+) bool {
+	return !peerChoking && requestStallExpired(now, progressAt, timeout, hasOutstanding)
+}
+
 func (cn *PeerConn) initRequestStallTimer() {
 	if cn.cl.config.RequestStallTimeout <= 0 {
 		return
@@ -33,7 +43,15 @@ func (cn *PeerConn) requestStallTimerFunc() {
 	}
 	now := time.Now()
 	timeout := cn.cl.config.RequestStallTimeout
-	if !requestStallExpired(now, cn.requestProgressAt, timeout, true) {
+	peerChoking := cn.wireState.PeerChoking()
+	if peerChoking {
+		// Preserve requests while choked. Fast-extension peers may serve them after a later
+		// unchoke; cancelling here makes slot rotation thrash under a limited upload budget.
+		cn.requestProgressAt = now
+		cn.requestStallTimer.Reset(timeout)
+		return
+	}
+	if !requestStallShouldCancel(now, cn.requestProgressAt, timeout, true, peerChoking) {
 		cn.requestStallTimer.Reset(max(time.Millisecond, timeout-now.Sub(cn.requestProgressAt)))
 		return
 	}

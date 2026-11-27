@@ -30,6 +30,18 @@ func TestRequestStallExpired(t *testing.T) {
 	}
 }
 
+func TestRequestStallDoesNotCancelChokedRequests(t *testing.T) {
+	now := time.Unix(100, 0)
+	timeout := 5 * time.Second
+	progressAt := now.Add(-timeout)
+	if requestStallShouldCancel(now, progressAt, timeout, true, true) {
+		t.Fatal("choked request was cancelled")
+	}
+	if !requestStallShouldCancel(now, progressAt, timeout, true, false) {
+		t.Fatal("stalled unchoked request was not cancelled")
+	}
+}
+
 func TestRequestUpdateDue(t *testing.T) {
 	now := time.Unix(100, 0)
 	interval := 3 * time.Second
