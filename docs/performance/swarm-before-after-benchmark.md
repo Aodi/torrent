@@ -79,6 +79,7 @@ Configuration is supplied through environment variables:
 | `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |
+| `TORRENT_SWARM_RTT_MILLISECONDS` | User-space per-connection RTT approximation, with half applied to each Read and Write |
 | `TORRENT_SWARM_TIMEOUT_SECONDS` | Per-run completion timeout |
 | `TORRENT_SWARM_RESULT_FILE` | Optional JSON result path |
 | `TORRENT_SWARM_GIT_REVISION` | Optional revision override for result metadata |

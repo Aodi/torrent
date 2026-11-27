@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +53,7 @@ type swarmScenario struct {
 	SeedUploadBytesPerSecond int64
 	LeecherUploadBytesPerSec int64
 	LeecherDownloadBytesSec  int64
+	RoundTripLatency         time.Duration
 	Timeout                  time.Duration
 }
 
@@ -94,6 +96,7 @@ type swarmResult struct {
 	SeedUploadLimit        int64                 `json:"seed_upload_limit_bytes_per_second"`
 	LeecherUploadLimit     int64                 `json:"leecher_upload_limit_bytes_per_second"`
 	LeecherDownloadLimit   int64                 `json:"leecher_download_limit_bytes_per_second"`
+	RoundTripLatencyMillis int64                 `json:"round_trip_latency_millis"`
 	T50Seconds             float64               `json:"t50_seconds"`
 	T90Seconds             float64               `json:"t90_seconds"`
 	T100Seconds            float64               `json:"t100_seconds"`
@@ -196,6 +199,8 @@ func (me swarmScenario) validate(tb testing.TB) {
 		tb.Fatal("swarm benchmark requires a non-negative leecher peer fanout")
 	case me.EstablishedConns < 0 || me.HalfOpenConns < 0 || me.TotalHalfOpenConns < 0:
 		tb.Fatal("swarm benchmark connection limits must be non-negative")
+	case me.RoundTripLatency < 0:
+		tb.Fatal("swarm benchmark RTT must be non-negative")
 	}
 }
 
@@ -258,6 +263,9 @@ func newSwarmClient(
 	cfg.DisablePEX = true
 	cfg.DisableTrackers = true
 	cfg.NoDHT = true
+	if scenario.RoundTripLatency > 0 {
+		cfg.DialForPeerConns = false
+	}
 	cfg.KeepAliveTimeout = time.Minute
 	cfg.MaxAllocPeerRequestDataPerConn = 1 << 20
 	cfg.EstablishedConnsPerTorrent = maxPeers
@@ -290,7 +298,45 @@ func newSwarmClient(
 	if err != nil {
 		tb.Fatal(err)
 	}
+	if scenario.RoundTripLatency > 0 {
+		cl.AddDialer(swarmDelayedDialer{
+			base:        NetworkDialer{Network: "tcp", Dialer: &net.Dialer{}},
+			oneWayDelay: scenario.RoundTripLatency / 2,
+		})
+	}
 	return cl
+}
+
+type swarmDelayedDialer struct {
+	base        Dialer
+	oneWayDelay time.Duration
+}
+
+func (me swarmDelayedDialer) DialerNetwork() string {
+	return me.base.DialerNetwork()
+}
+
+func (me swarmDelayedDialer) Dial(ctx context.Context, addr string) (net.Conn, error) {
+	conn, err := me.base.Dial(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	return swarmDelayedConn{Conn: conn, delay: me.oneWayDelay}, nil
+}
+
+type swarmDelayedConn struct {
+	net.Conn
+	delay time.Duration
+}
+
+func (me swarmDelayedConn) Read(p []byte) (int, error) {
+	time.Sleep(me.delay)
+	return me.Conn.Read(p)
+}
+
+func (me swarmDelayedConn) Write(p []byte) (int, error) {
+	time.Sleep(me.delay)
+	return me.Conn.Write(p)
 }
 
 func newSwarmRateLimiter(bytesPerSecond int64) *rate.Limiter {
@@ -422,6 +468,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		SeedUploadLimit:        scenario.SeedUploadBytesPerSecond,
 		LeecherUploadLimit:     scenario.LeecherUploadBytesPerSec,
 		LeecherDownloadLimit:   scenario.LeecherDownloadBytesSec,
+		RoundTripLatencyMillis: scenario.RoundTripLatency.Milliseconds(),
 		T50Seconds:             percentileDuration(completion, 0.50).Seconds(),
 		T90Seconds:             percentileDuration(completion, 0.90).Seconds(),
 		T100Seconds:            completion[len(completion)-1].Seconds(),
@@ -989,6 +1036,9 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 	scenario.LeecherDownloadBytesSec = int64(
 		envInt(tb, "TORRENT_SWARM_LEECHER_DOWNLOAD_BPS", int(scenario.LeecherDownloadBytesSec)),
 	)
+	scenario.RoundTripLatency = time.Duration(
+		envInt(tb, "TORRENT_SWARM_RTT_MILLISECONDS", int(scenario.RoundTripLatency/time.Millisecond)),
+	) * time.Millisecond
 	scenario.Timeout = time.Duration(
 		envInt(tb, "TORRENT_SWARM_TIMEOUT_SECONDS", int(scenario.Timeout/time.Second)),
 	) * time.Second
