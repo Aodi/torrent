@@ -29,6 +29,31 @@ fixture, limits, peer count, scheduler settings, and hardware are used.
 
 Every set uses the same scenario matrix from the test plan.
 
+## Harness Invocation
+
+The first harness lives in the root package as a Go benchmark:
+
+    go test -run=TestDoesNotExist -bench=BenchmarkSwarmTransfer -benchtime=1x .
+
+Configuration is supplied through environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `TORRENT_SWARM_SCENARIO` | Result label |
+| `TORRENT_SWARM_SEEDS` | Full seed count |
+| `TORRENT_SWARM_LEECHERS` | Leecher count |
+| `TORRENT_SWARM_PIECE_LENGTH` | Piece length in bytes |
+| `TORRENT_SWARM_PIECES` | Piece count |
+| `TORRENT_SWARM_PEER_FANOUT` | Forward leecher-to-leecher links |
+| `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
+| `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
+| `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |
+| `TORRENT_SWARM_TIMEOUT_SECONDS` | Per-run completion timeout |
+| `TORRENT_SWARM_RESULT_FILE` | Optional JSON result path |
+
+The harness uses loopback TCP. Apply RTT or packet-loss shaping outside the test
+process so the result includes the intended network conditions.
+
 ## Primary Metrics
 
 ### Completion

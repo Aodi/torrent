@@ -59,7 +59,8 @@ The benchmark harness is the first implementation commit. It must support:
 
 - one or more seeds;
 - configurable leecher count;
-- configurable upload/download limits and latency;
+- configurable upload/download limits; RTT is supplied by external network
+  shaping when a scenario requires non-loopback latency;
 - fixed torrent fixture and piece length;
 - feature flags for every optimization;
 - deterministic completion timestamps;
