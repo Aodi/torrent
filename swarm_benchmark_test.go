@@ -3,6 +3,7 @@ package torrent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -583,7 +584,18 @@ func reportSwarmResult(tb testing.TB, result swarmResult) {
 	}
 	tb.Logf("SWARM_RESULT %s", data)
 	if path := os.Getenv(swarmResultEnv); path != "" {
-		if err := os.WriteFile(path, append(data, 10), 0o644); err != nil {
+		var err error
+		if strings.HasSuffix(strings.ToLower(path), ".jsonl") {
+			var f *os.File
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err == nil {
+				_, err = f.Write(append(data, 10))
+				err = errors.Join(err, f.Close())
+			}
+		} else {
+			err = os.WriteFile(path, append(data, 10), 0o644)
+		}
+		if err != nil {
 			tb.Fatal(err)
 		}
 	}
