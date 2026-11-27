@@ -127,6 +127,7 @@ Optional cases:
 
 - only allowed on a complete seed;
 - each peer has one or two advertised pieces;
+- pieces are selected by lowest availability without duplicate assignment when possible;
 - unavailable requests are rejected;
 - piece rotates after the peer reports it has the advertised piece;
 - mode exits when configured replica-seed target is reached;

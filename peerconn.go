@@ -93,6 +93,8 @@ type PeerConn struct {
 	// be uploaded.
 	unreadPeerRequests map[Request]struct{}
 	readyPeerRequests  map[Request]peerRequestData
+	// Pieces advertised to this peer in experimental super-seeding mode.
+	superSeedPieces map[pieceIndex]struct{}
 	// Total peer request data buffered has decreased, so the server can read more.
 	peerRequestDataAllocDecreased chansync.BroadcastCond
 	// A routine is handling buffering peer request data.
@@ -482,6 +484,7 @@ func (cn *PeerConn) peerSentHave(piece pieceIndex) error {
 		cn.onNeedUpdateRequests("have")
 	}
 	cn.peerPiecesChanged()
+	cn.t.refreshSuperSeedAssignmentsLocked(cn)
 	return nil
 }
 
@@ -534,6 +537,7 @@ func (cn *PeerConn) applyPiecesChange(change *peerWire.PiecesChange, reason upda
 		cn.onNeedUpdateRequests(reason)
 	}
 	cn.peerPiecesChanged()
+	cn.t.refreshSuperSeedAssignmentsLocked(cn)
 }
 
 func (c *PeerConn) requestPendingMetadata() {
@@ -609,6 +613,14 @@ func requestedChunkLengthKey(l pp.Integer) string {
 // startFetch is for testing purposes currently.
 func (c *PeerConn) onReadRequest(r Request, startFetch bool) error {
 	requestedChunkLengths.Add(requestedChunkLengthKey(r.Length), 1)
+	if c.t.superSeeding && int(r.Index) >= 0 && int(r.Index) < c.t.numPieces() &&
+		!c.t.superSeedAllowsPiece(c, pieceIndex(r.Index)) {
+		torrent.Add("super seeding requests rejected", 1)
+		if c.fastEnabled() {
+			c.reject(r)
+		}
+		return nil
+	}
 	check, action := c.wireState.RecvRequest(r, localClientReqq)
 	switch check {
 	case peerWire.PeerRequestOk:

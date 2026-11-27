@@ -224,6 +224,9 @@ type Torrent struct {
 
 	// Relating to tracker Completed transition event
 	sawInitiallyIncompleteData bool
+
+	superSeeding       bool
+	superSeedingConfig SuperSeedingConfig
 }
 
 type torrentTrackerAnnouncerKey struct {

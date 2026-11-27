@@ -1379,6 +1379,10 @@ func (pc *PeerConn) sendInitialMessages() {
 		})
 	}
 	func() {
+		if t.superSeeding {
+			t.assignSuperSeedPiecesLocked(pc)
+			return
+		}
 		if pc.fastEnabled() {
 			if t.haveAllPieces() {
 				pc.write(pp.Message{Type: pp.HaveAll})
@@ -1395,7 +1399,7 @@ func (pc *PeerConn) sendInitialMessages() {
 	// BEP 6: announce the Allowed Fast Set so the peer can request these pieces
 	// while still choked. Only meaningful when both sides support Fast Extension
 	// and we know how many pieces the torrent has.
-	if pc.fastEnabled() && t.haveInfo() {
+	if !t.superSeeding && pc.fastEnabled() && t.haveInfo() {
 		pc.sendAllowedFastSet()
 	}
 	if pc.PeerExtensionBytes.SupportsDHT() && cl.config.Extensions.SupportsDHT() && cl.haveDhtServer() {
@@ -1887,8 +1891,8 @@ func (cl *Client) newConnection(nc net.Conn, opts newConnectionOpts) (c *PeerCon
 	}
 	c = &PeerConn{
 		Peer: Peer{
-			cl:        cl,
-			outgoing:  opts.outgoing,
+			cl:       cl,
+			outgoing: opts.outgoing,
 			peerExtendedHandshake: peerWire.ExtendedHandshake{
 				PeerMaxRequests: 250,
 			},

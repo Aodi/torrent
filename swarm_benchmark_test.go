@@ -45,6 +45,8 @@ type swarmScenario struct {
 	SeedChoker               SeedChokerConfig
 	Endgame                  EndgameConfig
 	RequestPipeline          RequestPipelineConfig
+	SuperSeeding             bool
+	SuperSeedingConfig       SuperSeedingConfig
 	SeedUploadBytesPerSecond int64
 	LeecherUploadBytesPerSec int64
 	LeecherDownloadBytesSec  int64
@@ -80,6 +82,8 @@ type swarmResult struct {
 	RequestPipelineMin     int                   `json:"request_pipeline_min"`
 	RequestPipelineMax     int                   `json:"request_pipeline_max"`
 	RequestPipelineQueue   int64                 `json:"request_pipeline_queue_millis"`
+	SuperSeedingEnabled    bool                  `json:"super_seeding_enabled"`
+	SuperSeedingPieces     int                   `json:"super_seeding_pieces_per_peer"`
 	SeedUploadLimit        int64                 `json:"seed_upload_limit_bytes_per_second"`
 	LeecherUploadLimit     int64                 `json:"leecher_upload_limit_bytes_per_second"`
 	LeecherDownloadLimit   int64                 `json:"leecher_download_limit_bytes_per_second"`
@@ -128,17 +132,18 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 	switch profile {
 	case swarmProfileSynthetic:
 		return swarmScenario{
-			Name:              profile,
-			Profile:           profile,
-			Seeds:             1,
-			Leechers:          4,
-			PieceLength:       256 << 10,
-			Pieces:            8,
-			LeecherPeerFanout: 1,
-			SeedChoker:        DefaultSeedChokerConfig(),
-			Endgame:           DefaultEndgameConfig(),
-			RequestPipeline:   DefaultRequestPipelineConfig(),
-			Timeout:           2 * time.Minute,
+			Name:               profile,
+			Profile:            profile,
+			Seeds:              1,
+			Leechers:           4,
+			PieceLength:        256 << 10,
+			Pieces:             8,
+			LeecherPeerFanout:  1,
+			SeedChoker:         DefaultSeedChokerConfig(),
+			Endgame:            DefaultEndgameConfig(),
+			RequestPipeline:    DefaultRequestPipelineConfig(),
+			SuperSeedingConfig: DefaultSuperSeedingConfig(),
+			Timeout:            2 * time.Minute,
 		}
 	case swarmProfileBreezeProduction:
 		return swarmScenario{
@@ -156,6 +161,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			SeedChoker:             DefaultSeedChokerConfig(),
 			Endgame:                DefaultEndgameConfig(),
 			RequestPipeline:        DefaultRequestPipelineConfig(),
+			SuperSeedingConfig:     DefaultSuperSeedingConfig(),
 			Timeout:                5 * time.Minute,
 		}
 	default:
@@ -304,6 +310,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	scenario.SeedChoker = scenario.SeedChoker.normalized()
 	scenario.Endgame = scenario.Endgame.normalized()
 	scenario.RequestPipeline = scenario.RequestPipeline.normalized()
+	scenario.SuperSeedingConfig = scenario.SuperSeedingConfig.normalized()
 	fixture := newSwarmFixture(tb, scenario)
 	maxPeers := scenario.EstablishedConns
 	if maxPeers <= 0 {
@@ -322,6 +329,13 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		cl := newSwarmClient(tb, fixture.seedDataDir, true, scenario, maxPeers)
 		clients = append(clients, cl)
 		seeds = append(seeds, addSwarmTorrent(tb, cl, fixture, true))
+	}
+	if scenario.SuperSeeding {
+		for _, seed := range seeds {
+			if err := seed.StartSuperSeeding(scenario.SuperSeedingConfig); err != nil {
+				tb.Fatal(err)
+			}
+		}
 	}
 	leechers := make([]*Torrent, 0, scenario.Leechers)
 	for range scenario.Leechers {
@@ -385,6 +399,8 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		RequestPipelineMin:     scenario.RequestPipeline.MinRequests,
 		RequestPipelineMax:     scenario.RequestPipeline.MaxRequests,
 		RequestPipelineQueue:   scenario.RequestPipeline.QueueTime.Milliseconds(),
+		SuperSeedingEnabled:    scenario.SuperSeeding,
+		SuperSeedingPieces:     scenario.SuperSeedingConfig.PiecesPerPeer,
 		SeedUploadLimit:        scenario.SeedUploadBytesPerSecond,
 		LeecherUploadLimit:     scenario.LeecherUploadBytesPerSec,
 		LeecherDownloadLimit:   scenario.LeecherDownloadBytesSec,
@@ -793,6 +809,17 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		"TORRENT_SWARM_REQUEST_PIPELINE_QUEUE_MILLISECONDS",
 		int(scenario.RequestPipeline.QueueTime/time.Millisecond),
 	)) * time.Millisecond
+	scenario.SuperSeeding = envBool(tb, "TORRENT_SWARM_SUPER_SEEDING", scenario.SuperSeeding)
+	scenario.SuperSeedingConfig.PiecesPerPeer = envInt(
+		tb,
+		"TORRENT_SWARM_SUPER_SEEDING_PIECES_PER_PEER",
+		scenario.SuperSeedingConfig.PiecesPerPeer,
+	)
+	scenario.SuperSeedingConfig.ExitReplicaPeers = envInt(
+		tb,
+		"TORRENT_SWARM_SUPER_SEEDING_EXIT_REPLICAS",
+		scenario.SuperSeedingConfig.ExitReplicaPeers,
+	)
 	scenario.SeedUploadBytesPerSecond = int64(
 		envInt(tb, "TORRENT_SWARM_SEED_UPLOAD_BPS", int(scenario.SeedUploadBytesPerSecond)),
 	)

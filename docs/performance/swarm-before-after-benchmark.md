@@ -65,6 +65,9 @@ Configuration is supplied through environment variables:
 | `TORRENT_SWARM_REQUEST_PIPELINE_MIN` | Minimum outstanding requests |
 | `TORRENT_SWARM_REQUEST_PIPELINE_MAX` | Maximum adaptive request window |
 | `TORRENT_SWARM_REQUEST_PIPELINE_QUEUE_MILLISECONDS` | Target queue time |
+| `TORRENT_SWARM_SUPER_SEEDING` | Enable experimental super seeding |
+| `TORRENT_SWARM_SUPER_SEEDING_PIECES_PER_PEER` | Pieces advertised per peer |
+| `TORRENT_SWARM_SUPER_SEEDING_EXIT_REPLICAS` | Replica seed count that exits the mode |
 | `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |
