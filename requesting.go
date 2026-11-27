@@ -442,6 +442,14 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 
 		existing := t.requestingPeer(req)
 		if existing != nil && existing != p {
+			if t.endgameDuplicateAllowed(p, req, time.Now()) {
+				t.endgameDuplicateRequests++
+				more = p.mustRequest(req)
+				if !more {
+					break
+				}
+				continue
+			}
 			// don't steal on cancel - because this is triggered by t.cancelRequest below
 			// which means that the cancelled can immediately try to steal back a request
 			// it has lost which can lead to circular cancel/add processing

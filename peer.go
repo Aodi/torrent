@@ -439,6 +439,7 @@ func (c *Peer) receiveChunkPrologue(msg *pp.Message) (_ *pendingChunkWrite, err 
 		}
 		p.cancel(req)
 	}
+	t.cancelOtherRequestHolders(req, nil)
 
 	return &pendingChunkWrite{
 		t:                      t,

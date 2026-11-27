@@ -125,6 +125,9 @@ type ClientConfig struct {
 	// SeedChoker controls upload-slot selection while this Client is seeding.
 	// It is disabled by default.
 	SeedChoker SeedChokerConfig
+	// Endgame enables bounded duplicate requests for the final bytes of a torrent.
+	// It is disabled by default.
+	Endgame EndgameConfig
 	// Only applies to chunks uploaded to peers, to maintain responsiveness communicating local
 	// Client state to peers. Each limiter token represents one byte. The Limiter's burst must be
 	// large enough to fit a whole chunk, which is usually 16 KiB (see TorrentSpec.ChunkSize). If
@@ -336,6 +339,7 @@ func NewDefaultClientConfig() *ClientConfig {
 		KeepAliveTimeout:               time.Minute,
 		MaxAllocPeerRequestDataPerConn: 1 << 20,
 		SeedChoker:                     DefaultSeedChokerConfig(),
+		Endgame:                        DefaultEndgameConfig(),
 		ListenHost:                     func(string) string { return "" },
 		UploadRateLimiter:              unlimited,
 		DisableAcceptRateLimiting:      true,

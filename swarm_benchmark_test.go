@@ -43,6 +43,7 @@ type swarmScenario struct {
 	TotalHalfOpenConns       int
 	DropCompletedPeerConns   bool
 	SeedChoker               SeedChokerConfig
+	Endgame                  EndgameConfig
 	SeedUploadBytesPerSecond int64
 	LeecherUploadBytesPerSec int64
 	LeecherDownloadBytesSec  int64
@@ -70,6 +71,10 @@ type swarmResult struct {
 	SeedChokerEnabled     bool                  `json:"seed_choker_enabled"`
 	SeedChokerMode        string                `json:"seed_choker_mode"`
 	SeedChokerSlots       int                   `json:"seed_choker_slots"`
+	EndgameEnabled        bool                  `json:"endgame_enabled"`
+	EndgameThresholdBytes int64                 `json:"endgame_threshold_bytes"`
+	EndgameMaxPeers       int                   `json:"endgame_max_peers_per_block"`
+	EndgameDuplicates     int                   `json:"endgame_duplicate_requests"`
 	SeedUploadLimit       int64                 `json:"seed_upload_limit_bytes_per_second"`
 	LeecherUploadLimit    int64                 `json:"leecher_upload_limit_bytes_per_second"`
 	LeecherDownloadLimit  int64                 `json:"leecher_download_limit_bytes_per_second"`
@@ -126,6 +131,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			Pieces:            8,
 			LeecherPeerFanout: 1,
 			SeedChoker:        DefaultSeedChokerConfig(),
+			Endgame:           DefaultEndgameConfig(),
 			Timeout:           2 * time.Minute,
 		}
 	case swarmProfileBreezeProduction:
@@ -142,6 +148,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			TotalHalfOpenConns:     8,
 			DropCompletedPeerConns: false,
 			SeedChoker:             DefaultSeedChokerConfig(),
+			Endgame:                DefaultEndgameConfig(),
 			Timeout:                5 * time.Minute,
 		}
 	default:
@@ -232,6 +239,7 @@ func newSwarmClient(
 	cfg.EstablishedConnsPerTorrent = maxPeers
 	cfg.DropMutuallyCompletePeers = scenario.DropCompletedPeerConns
 	cfg.SeedChoker = scenario.SeedChoker
+	cfg.Endgame = scenario.Endgame
 	if scenario.HalfOpenConns > 0 {
 		cfg.HalfOpenConnsPerTorrent = scenario.HalfOpenConns
 	}
@@ -285,6 +293,8 @@ func addSwarmTorrent(tb testing.TB, cl *Client, fixture swarmFixture, seed bool)
 func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	tb.Helper()
 	scenario.validate(tb)
+	scenario.SeedChoker = scenario.SeedChoker.normalized()
+	scenario.Endgame = scenario.Endgame.normalized()
 	fixture := newSwarmFixture(tb, scenario)
 	maxPeers := scenario.EstablishedConns
 	if maxPeers <= 0 {
@@ -359,6 +369,9 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		SeedChokerEnabled:     scenario.SeedChoker.Enabled,
 		SeedChokerMode:        scenario.SeedChoker.Mode.String(),
 		SeedChokerSlots:       scenario.SeedChoker.UploadSlots,
+		EndgameEnabled:        scenario.Endgame.Enabled,
+		EndgameThresholdBytes: scenario.Endgame.ThresholdBytes,
+		EndgameMaxPeers:       scenario.Endgame.MaxPeersPerBlock,
 		SeedUploadLimit:       scenario.SeedUploadBytesPerSecond,
 		LeecherUploadLimit:    scenario.LeecherUploadBytesPerSec,
 		LeecherDownloadLimit:  scenario.LeecherDownloadBytesSec,
@@ -377,6 +390,9 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	for _, leecher := range leechers {
 		stats := leecher.Stats()
 		result.SwarmUploadBytes += stats.BytesWrittenData.Int64()
+		leecher.cl.rLock()
+		result.EndgameDuplicates += leecher.endgameDuplicateRequests
+		leecher.cl.rUnlock()
 	}
 	ideal := fixture.payloadSize * int64(scenario.Leechers)
 	if ideal > 0 {
@@ -728,6 +744,22 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		"TORRENT_SWARM_SEED_CHOKER_PIECE_QUOTA",
 		scenario.SeedChoker.PieceQuota,
 	)
+	scenario.Endgame.Enabled = envBool(tb, "TORRENT_SWARM_ENDGAME", scenario.Endgame.Enabled)
+	scenario.Endgame.ThresholdBytes = int64(envInt(
+		tb,
+		"TORRENT_SWARM_ENDGAME_THRESHOLD_BYTES",
+		int(scenario.Endgame.ThresholdBytes),
+	))
+	scenario.Endgame.MaxPeersPerBlock = envInt(
+		tb,
+		"TORRENT_SWARM_ENDGAME_MAX_PEERS",
+		scenario.Endgame.MaxPeersPerBlock,
+	)
+	scenario.Endgame.DuplicateGrace = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_ENDGAME_GRACE_MILLISECONDS",
+		int(scenario.Endgame.DuplicateGrace/time.Millisecond),
+	)) * time.Millisecond
 	scenario.SeedUploadBytesPerSecond = int64(
 		envInt(tb, "TORRENT_SWARM_SEED_UPLOAD_BPS", int(scenario.SeedUploadBytesPerSecond)),
 	)

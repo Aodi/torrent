@@ -193,6 +193,8 @@ type Torrent struct {
 
 	// Last active PeerConn request for each chunk.
 	requestState map[RequestIndex]requestState
+	// Number of duplicate block requests issued during bounded endgame.
+	endgameDuplicateRequests int
 	// Chunks we've written to since the corresponding piece was last checked.
 	dirtyChunks typedRoaring.Bitmap[RequestIndex]
 
@@ -3543,11 +3545,6 @@ func (t *Torrent) cancelRequest(r RequestIndex) *PeerConn {
 	if p != nil {
 		p.cancel(r)
 	}
-	// TODO: This is a check that an old invariant holds. It can be removed after some testing.
-	//delete(t.pendingRequests, r)
-	if _, ok := t.requestState[r]; ok {
-		panic("expected request state to be gone")
-	}
 	return p
 }
 
@@ -3615,6 +3612,9 @@ func (t *Torrent) iterUndirtiedRequestIndexesInPiece(
 type requestState struct {
 	peer weak.Pointer[PeerConn]
 	when time.Time
+	// Additional connections that have also requested this chunk. The primary peer and request time
+	// remain in peer and when for compatibility with request ordering and stealing.
+	holders map[*PeerConn]time.Time
 }
 
 // Returns an error if a received chunk is out of bounds in some way.

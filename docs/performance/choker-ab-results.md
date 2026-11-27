@@ -82,7 +82,8 @@ baseline because payload size and duration differ.
 
 Before choosing a default mode or enabling the choker:
 
-1. Implement endgame block requests with bounded duplicate fan-out.
+1. Bounded endgame is implemented on this branch; verify it on the sustained
+   matrices.
 2. Re-run the sustained 3, 4, and 10-leecher matrices.
 3. Run at least five attempts per configuration and report both success rate and
    completed-run medians.

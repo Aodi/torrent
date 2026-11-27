@@ -108,6 +108,8 @@ Optional cases:
 - no duplicate below the activation threshold;
 - one backup request at the threshold;
 - maximum fan-out is enforced;
+- removing the primary holder promotes a duplicate holder;
+- removing a duplicate leaves the primary unchanged;
 - first completion cancels other owners;
 - timeout removes the stalled owner and allows a new backup;
 - non-endgame behavior is unchanged.

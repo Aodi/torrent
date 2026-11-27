@@ -1853,13 +1853,25 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 	if cn.wireState.NumRequests() >= cn.nominalMaxRequests() {
 		return true, errors.New("too many outstanding requests")
 	}
+	now := time.Now()
+	if state, ok := cn.t.requestState[r]; ok {
+		if !state.hasHolder(cn) {
+			if !cn.t.endgameDuplicateAllowed(cn, r, now) {
+				return true, errors.New("request already has a holder")
+			}
+			state.addHolder(cn, now)
+			cn.t.requestState[r] = state
+		}
+	} else {
+		cn.t.requestState[r] = requestState{
+			peer:    weak.Make(cn),
+			when:    now,
+			holders: map[*PeerConn]time.Time{cn: now},
+		}
+	}
 	ppReq := cn.t.requestIndexToRequest(r)
 	panicif.False(cn.wireState.SentRequest(ppReq))
 	cn.requestIndexes().Requests.Add(r)
-	cn.t.requestState[r] = requestState{
-		peer: weak.Make(cn),
-		when: time.Now(),
-	}
 	cn.updateExpectingChunks()
 	for _, f := range cn.callbacks.SentRequest {
 		f(PeerRequestEvent{cn.peerPtr(), ppReq})
@@ -1918,11 +1930,7 @@ func (c *PeerConn) onDeletedRequest(r RequestIndex) {
 		f(PeerRequestEvent{c.peerPtr(), c.t.requestIndexToRequest(r)})
 	}
 	c.updateExpectingChunks()
-	// TODO: Can't this happen if a request is stolen?
-	if c.t.requestingPeer(r) != c {
-		panic("only one peer should have a given request at a time")
-	}
-	delete(c.t.requestState, r)
+	c.t.removeRequestHolder(r, c)
 }
 
 // Our request and cancel indexes, for the request strategy.

@@ -57,6 +57,10 @@ Configuration is supplied through environment variables:
 | `TORRENT_SWARM_SEED_CHOKER_ROUND_SECONDS` | Choker round interval |
 | `TORRENT_SWARM_SEED_CHOKER_MIN_SERVICE_SECONDS` | Minimum uninterrupted service time |
 | `TORRENT_SWARM_SEED_CHOKER_PIECE_QUOTA` | Pieces allowed before quota rotation |
+| `TORRENT_SWARM_ENDGAME` | Enable bounded endgame duplicate requests |
+| `TORRENT_SWARM_ENDGAME_THRESHOLD_BYTES` | Remaining-byte threshold for endgame |
+| `TORRENT_SWARM_ENDGAME_MAX_PEERS` | Maximum holders per block |
+| `TORRENT_SWARM_ENDGAME_GRACE_MILLISECONDS` | Minimum holder age before duplication |
 | `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |
