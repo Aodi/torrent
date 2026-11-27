@@ -118,9 +118,9 @@ Report utilization per seed and aggregate.
 
 ### Fairness
 
-- Gini coefficient of peer completion order;
+- Gini coefficient of leecher completion time (0 is equal completion time);
 - p90 completion time / best completion time;
-- upload byte share of top 10 percent of peers.
+- seed upload byte share of the top 10 percent of peers (sorted by bytes uploaded).
 
 ## Decision Gates
 
@@ -179,7 +179,9 @@ Each run writes JSON with:
   "profile": "breeze-production",
   "git_revision": "...",
   "t90_seconds": 0.0,
+  "completion_gini": 0.0,
   "seed_upload_bytes": 0,
+  "seed_upload_top_10pct_share": 0.0,
   "swarm_upload_ratio": 0.0,
   "peers": [],
   "coverage": []

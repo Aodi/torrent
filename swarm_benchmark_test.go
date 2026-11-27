@@ -91,7 +91,9 @@ type swarmResult struct {
 	T90Seconds             float64               `json:"t90_seconds"`
 	T100Seconds            float64               `json:"t100_seconds"`
 	CompletionSeconds      []float64             `json:"completion_seconds"`
+	CompletionGini         float64               `json:"completion_gini"`
 	SeedUploadBytes        int64                 `json:"seed_upload_bytes"`
+	SeedUploadTop10Share   float64               `json:"seed_upload_top_10pct_share"`
 	SwarmUploadBytes       int64                 `json:"swarm_upload_bytes"`
 	SwarmUploadRatio       float64               `json:"swarm_upload_ratio"`
 	SeedUploadCapacityBps  int64                 `json:"seed_upload_capacity_bytes_per_second"`
@@ -433,6 +435,12 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		result.SeedUtilization = &utilization
 	}
 	result.Peers = observeSwarmPeers(seeds, leechers, completionEvents)
+	result.CompletionGini = giniCoefficient(result.CompletionSeconds)
+	seedUploads := make([]int64, len(result.Peers))
+	for i, peer := range result.Peers {
+		seedUploads[i] = peer.SeedUploadBytes
+	}
+	result.SeedUploadTop10Share = topByteShare(seedUploads, 0.10)
 	return result
 }
 
@@ -621,6 +629,45 @@ func durationsToSeconds(durations []time.Duration) []float64 {
 	return ret
 }
 
+func giniCoefficient(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), values...)
+	sort.Float64s(sorted)
+	sum := 0.0
+	weightedSum := 0.0
+	for i, value := range sorted {
+		sum += value
+		weightedSum += float64(2*i+1-len(sorted)) * value
+	}
+	if sum == 0 {
+		return 0
+	}
+	return weightedSum / (float64(len(sorted)) * sum)
+}
+
+func topByteShare(values []int64, fraction float64) float64 {
+	if len(values) == 0 || fraction <= 0 {
+		return 0
+	}
+	sorted := append([]int64(nil), values...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] > sorted[j] })
+	total := int64(0)
+	for _, value := range sorted {
+		total += value
+	}
+	if total == 0 {
+		return 0
+	}
+	count := min(len(sorted), max(1, int(math.Ceil(fraction*float64(len(sorted))))))
+	top := int64(0)
+	for _, value := range sorted[:count] {
+		top += value
+	}
+	return float64(top) / float64(total)
+}
+
 func reportSwarmResult(tb testing.TB, result swarmResult) {
 	tb.Helper()
 	data, err := json.Marshal(result)
@@ -670,6 +717,18 @@ func TestSwarmBenchmarkMetrics(t *testing.T) {
 	if got := durationsToSeconds(completion); len(got) != 4 || got[3] != 4 {
 		t.Fatalf("duration conversion = %v", got)
 	}
+	if got := giniCoefficient([]float64{1, 2, 3, 4}); math.Abs(got-0.25) > 1e-9 {
+		t.Fatalf("completion gini = %v", got)
+	}
+	if got := giniCoefficient([]float64{5, 5, 5, 5}); got != 0 {
+		t.Fatalf("equal completion gini = %v", got)
+	}
+	if got := topByteShare([]int64{10, 20, 30, 40}, 0.25); math.Abs(got-0.4) > 1e-9 {
+		t.Fatalf("top byte share = %v", got)
+	}
+	if got := topByteShare([]int64{0, 0}, 0.10); got != 0 {
+		t.Fatalf("zero top byte share = %v", got)
+	}
 }
 
 func TestSwarmHarnessSmoke(t *testing.T) {
@@ -696,6 +755,12 @@ func TestSwarmHarnessSmoke(t *testing.T) {
 	if got := result.Coverage[len(result.Coverage)-1].UniquePieceRatio; got != 1 {
 		t.Fatalf("final unique piece ratio = %v", got)
 	}
+	if result.CompletionGini != 0 || result.SeedUploadTop10Share != 1 {
+		t.Fatalf("unexpected single-peer fairness: gini=%v top10=%v",
+			result.CompletionGini,
+			result.SeedUploadTop10Share,
+		)
+	}
 	var peerSeedUpload int64
 	for _, peer := range result.Peers {
 		peerSeedUpload += peer.SeedUploadBytes
@@ -715,6 +780,8 @@ func BenchmarkSwarmTransfer(b *testing.B) {
 		b.ReportMetric(result.T50Seconds, "t50-seconds")
 		b.ReportMetric(result.T90Seconds, "t90-seconds")
 		b.ReportMetric(result.T100Seconds, "t100-seconds")
+		b.ReportMetric(result.CompletionGini, "completion-gini")
+		b.ReportMetric(result.SeedUploadTop10Share, "seed-upload-top10-share")
 		b.ReportMetric(result.SwarmUploadRatio, "swarm-upload-ratio")
 		reportSwarmResult(b, result)
 	}
