@@ -153,6 +153,17 @@ func TestSeedChokerFeatureOffAllowsUpload(t *testing.T) {
 	}
 }
 
+func TestUploadChokerAppliesOutsideSeeding(t *testing.T) {
+	config := DefaultSeedChokerConfig()
+	config.Enabled = true
+	config.UploadSlots = 3
+	tor := &Torrent{cl: &Client{config: &ClientConfig{UploadChoker: config}}}
+	got := tor.effectiveUploadChokerConfig()
+	if !got.Enabled || got.UploadSlots != 3 {
+		t.Fatalf("upload choker config = %+v", got)
+	}
+}
+
 func TestSeedChokerStateRoundInterval(t *testing.T) {
 	now := time.Unix(1000, 0)
 	config := DefaultSeedChokerConfig()

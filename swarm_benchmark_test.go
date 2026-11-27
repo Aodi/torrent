@@ -43,6 +43,7 @@ type swarmScenario struct {
 	TotalHalfOpenConns       int
 	DropCompletedPeerConns   bool
 	SeedChoker               SeedChokerConfig
+	UploadChoker             SeedChokerConfig
 	Endgame                  EndgameConfig
 	RequestPipeline          RequestPipelineConfig
 	RequestStallTimeout      time.Duration
@@ -75,6 +76,9 @@ type swarmResult struct {
 	SeedChokerEnabled      bool                  `json:"seed_choker_enabled"`
 	SeedChokerMode         string                `json:"seed_choker_mode"`
 	SeedChokerSlots        int                   `json:"seed_choker_slots"`
+	UploadChokerEnabled    bool                  `json:"upload_choker_enabled"`
+	UploadChokerMode       string                `json:"upload_choker_mode"`
+	UploadChokerSlots      int                   `json:"upload_choker_slots"`
 	EndgameEnabled         bool                  `json:"endgame_enabled"`
 	EndgameThresholdBytes  int64                 `json:"endgame_threshold_bytes"`
 	EndgameMaxPeers        int                   `json:"endgame_max_peers_per_block"`
@@ -145,6 +149,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			Pieces:             8,
 			LeecherPeerFanout:  1,
 			SeedChoker:         DefaultSeedChokerConfig(),
+			UploadChoker:       DefaultSeedChokerConfig(),
 			Endgame:            DefaultEndgameConfig(),
 			RequestPipeline:    DefaultRequestPipelineConfig(),
 			SuperSeedingConfig: DefaultSuperSeedingConfig(),
@@ -164,6 +169,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			TotalHalfOpenConns:     8,
 			DropCompletedPeerConns: false,
 			SeedChoker:             DefaultSeedChokerConfig(),
+			UploadChoker:           DefaultSeedChokerConfig(),
 			Endgame:                DefaultEndgameConfig(),
 			RequestPipeline:        DefaultRequestPipelineConfig(),
 			SuperSeedingConfig:     DefaultSuperSeedingConfig(),
@@ -257,6 +263,7 @@ func newSwarmClient(
 	cfg.EstablishedConnsPerTorrent = maxPeers
 	cfg.DropMutuallyCompletePeers = scenario.DropCompletedPeerConns
 	cfg.SeedChoker = scenario.SeedChoker
+	cfg.UploadChoker = scenario.UploadChoker
 	cfg.Endgame = scenario.Endgame
 	cfg.RequestPipeline = scenario.RequestPipeline
 	cfg.RequestStallTimeout = scenario.RequestStallTimeout
@@ -314,6 +321,7 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 	tb.Helper()
 	scenario.validate(tb)
 	scenario.SeedChoker = scenario.SeedChoker.normalized()
+	scenario.UploadChoker = scenario.UploadChoker.normalized()
 	scenario.Endgame = scenario.Endgame.normalized()
 	scenario.RequestPipeline = scenario.RequestPipeline.normalized()
 	scenario.SuperSeedingConfig = scenario.SuperSeedingConfig.normalized()
@@ -398,6 +406,9 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		SeedChokerEnabled:      scenario.SeedChoker.Enabled,
 		SeedChokerMode:         scenario.SeedChoker.Mode.String(),
 		SeedChokerSlots:        scenario.SeedChoker.UploadSlots,
+		UploadChokerEnabled:    scenario.UploadChoker.Enabled,
+		UploadChokerMode:       scenario.UploadChoker.Mode.String(),
+		UploadChokerSlots:      scenario.UploadChoker.UploadSlots,
 		EndgameEnabled:         scenario.Endgame.Enabled,
 		EndgameThresholdBytes:  scenario.Endgame.ThresholdBytes,
 		EndgameMaxPeers:        scenario.Endgame.MaxPeersPerBlock,
@@ -475,14 +486,16 @@ func waitForSwarmCompletion(
 			case <-t.Complete().On():
 				events <- event{leecher: i, duration: time.Since(start)}
 			case <-time.After(timeout):
+				detail := swarmTorrentDiagnostic(t)
 				events <- event{
 					leecher: i,
 					err: fmt.Errorf(
-						"leecher %d stalled at %d of %d bytes after %v",
+						"leecher %d stalled at %d of %d bytes after %v: %s",
 						i,
 						t.BytesCompleted(),
 						t.Length(),
 						timeout,
+						detail,
 					),
 				}
 			}
@@ -510,6 +523,36 @@ func waitForSwarmCompletion(
 		return completion[i].Duration < completion[j].Duration
 	})
 	return completion, coverage
+}
+
+func swarmTorrentDiagnostic(t *Torrent) string {
+	t.cl.lock()
+	defer t.cl.unlock()
+	var b strings.Builder
+	peers := 0
+	t.iterPeers(func(p *Peer) {
+		peers++
+		fmt.Fprintf(&b, " peer=%d addr=%v useful=%d", peers-1, p.RemoteAddr, p._stats.BytesReadUsefulData.Int64())
+		pc, ok := p.TryAsPeerConn()
+		if !ok || pc.wireState == nil {
+			fmt.Fprint(&b, " non-peer-wire")
+			return
+		}
+		fmt.Fprintf(
+			&b,
+			" interested=%v peer-choking=%v peer-interested=%v choking=%v requests=%d cancels=%d remote-pieces=%d last-useful=%v",
+			pc.wireState.Interested(),
+			pc.wireState.PeerChoking(),
+			pc.wireState.PeerInterested(),
+			pc.wireState.Choking(),
+			pc.wireState.NumRequests(),
+			pc.wireState.NumCancelled(),
+			p.peerPieces().GetCardinality(),
+			p.lastUsefulChunkReceived,
+		)
+	})
+	fmt.Fprintf(&b, " peers=%d", peers)
+	return b.String()
 }
 
 func completionDurations(events []swarmCompletionEvent) []time.Duration {
@@ -820,7 +863,11 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		"TORRENT_SWARM_SEED_CHOKER",
 		scenario.SeedChoker.Enabled,
 	)
-	scenario.SeedChoker.Mode = envSeedChokerMode(tb, scenario.SeedChoker.Mode)
+	scenario.SeedChoker.Mode = envSeedChokerMode(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER_MODE",
+		scenario.SeedChoker.Mode,
+	)
 	scenario.SeedChoker.UploadSlots = envInt(
 		tb,
 		"TORRENT_SWARM_SEED_CHOKER_SLOTS",
@@ -845,6 +892,41 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		tb,
 		"TORRENT_SWARM_SEED_CHOKER_PIECE_QUOTA",
 		scenario.SeedChoker.PieceQuota,
+	)
+	scenario.UploadChoker.Enabled = envBool(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER",
+		scenario.UploadChoker.Enabled,
+	)
+	scenario.UploadChoker.Mode = envSeedChokerMode(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER_MODE",
+		scenario.UploadChoker.Mode,
+	)
+	scenario.UploadChoker.UploadSlots = envInt(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER_SLOTS",
+		scenario.UploadChoker.UploadSlots,
+	)
+	scenario.UploadChoker.OptimisticSlots = envInt(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER_OPTIMISTIC_SLOTS",
+		scenario.UploadChoker.OptimisticSlots,
+	)
+	scenario.UploadChoker.RoundInterval = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER_ROUND_SECONDS",
+		int(scenario.UploadChoker.RoundInterval/time.Second),
+	)) * time.Second
+	scenario.UploadChoker.MinimumServiceTime = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER_MIN_SERVICE_SECONDS",
+		int(scenario.UploadChoker.MinimumServiceTime/time.Second),
+	)) * time.Second
+	scenario.UploadChoker.PieceQuota = envInt(
+		tb,
+		"TORRENT_SWARM_UPLOAD_CHOKER_PIECE_QUOTA",
+		scenario.UploadChoker.PieceQuota,
 	)
 	scenario.Endgame.Enabled = envBool(tb, "TORRENT_SWARM_ENDGAME", scenario.Endgame.Enabled)
 	scenario.Endgame.ThresholdBytes = int64(envInt(
@@ -913,9 +995,9 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 	return scenario
 }
 
-func envSeedChokerMode(tb testing.TB, fallback SeedChokerMode) SeedChokerMode {
+func envSeedChokerMode(tb testing.TB, envName string, fallback SeedChokerMode) SeedChokerMode {
 	tb.Helper()
-	value := os.Getenv("TORRENT_SWARM_SEED_CHOKER_MODE")
+	value := os.Getenv(envName)
 	if value == "" {
 		return fallback
 	}

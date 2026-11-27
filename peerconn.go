@@ -1262,8 +1262,11 @@ func (c *PeerConn) uploadAllowed() bool {
 	if c.t.dataUploadDisallowed {
 		return false
 	}
-	if c.t.seeding() {
+	if c.t.effectiveUploadChokerConfig().Enabled {
 		return c.t.seedChokerAllowsUpload(c)
+	}
+	if c.t.seeding() {
+		return true
 	}
 	if !c.peerHasWantedPieces() {
 		return false

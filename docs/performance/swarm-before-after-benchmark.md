@@ -57,6 +57,13 @@ Configuration is supplied through environment variables:
 | `TORRENT_SWARM_SEED_CHOKER_ROUND_SECONDS` | Choker round interval |
 | `TORRENT_SWARM_SEED_CHOKER_MIN_SERVICE_SECONDS` | Minimum uninterrupted service time |
 | `TORRENT_SWARM_SEED_CHOKER_PIECE_QUOTA` | Pieces allowed before quota rotation |
+| `TORRENT_SWARM_UPLOAD_CHOKER` | Enable upload-slot choker for both seeds and leechers |
+| `TORRENT_SWARM_UPLOAD_CHOKER_MODE` | Upload choker mode |
+| `TORRENT_SWARM_UPLOAD_CHOKER_SLOTS` | Upload slots for all torrents |
+| `TORRENT_SWARM_UPLOAD_CHOKER_OPTIMISTIC_SLOTS` | Rotating optimistic upload slots |
+| `TORRENT_SWARM_UPLOAD_CHOKER_ROUND_SECONDS` | Upload choker round interval |
+| `TORRENT_SWARM_UPLOAD_CHOKER_MIN_SERVICE_SECONDS` | Minimum upload service time |
+| `TORRENT_SWARM_UPLOAD_CHOKER_PIECE_QUOTA` | Uploaded pieces before rotation |
 | `TORRENT_SWARM_ENDGAME` | Enable bounded endgame duplicate requests |
 | `TORRENT_SWARM_ENDGAME_THRESHOLD_BYTES` | Remaining-byte threshold for endgame |
 | `TORRENT_SWARM_ENDGAME_MAX_PEERS` | Maximum holders per block |

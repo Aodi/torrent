@@ -259,7 +259,7 @@ func seedChokerOptimisticLess(left, right seedChokerPeer) bool {
 
 // seedChokerAllowsUpload is called under the Client lock from PeerConn.uploadAllowed.
 func (t *Torrent) seedChokerAllowsUpload(conn *PeerConn) bool {
-	config := t.cl.config.SeedChoker.normalized()
+	config := t.effectiveUploadChokerConfig()
 	if !config.Enabled {
 		return true
 	}
@@ -274,13 +274,26 @@ func (t *Torrent) seedChokerAllowsUpload(conn *PeerConn) bool {
 	return ok
 }
 
+func (t *Torrent) effectiveUploadChokerConfig() SeedChokerConfig {
+	if t.cl == nil || t.cl.config == nil {
+		return SeedChokerConfig{}
+	}
+	if t.cl.config.UploadChoker.Enabled {
+		return t.cl.config.UploadChoker.normalized()
+	}
+	if t.seeding() {
+		return t.cl.config.SeedChoker.normalized()
+	}
+	return SeedChokerConfig{}
+}
+
 func (t *Torrent) seedChokerTimerFired() {
 	t.cl.lock()
 	defer t.cl.unlock()
-	if t.closed.IsSet() || !t.cl.config.SeedChoker.Enabled || !t.seeding() {
+	config := t.effectiveUploadChokerConfig()
+	if t.closed.IsSet() || !config.Enabled {
 		return
 	}
-	config := t.cl.config.SeedChoker.normalized()
 	now := time.Now()
 	if t.seedChoker.refreshLocked(t, config, now) {
 		for conn := range t.conns {
