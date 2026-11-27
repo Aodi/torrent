@@ -23,7 +23,7 @@ func seedChokerDecisionIDs(decisions []seedChokerDecision) (ret []byte) {
 }
 
 func TestSeedChokerSelectsSlotsAndFiltersPeers(t *testing.T) {
-	config := defaultSeedChokerConfig()
+	config := DefaultSeedChokerConfig()
 	planner := seedChokerPlanner{config: config}
 	peers := []seedChokerPeer{
 		seedChokerTestPeer(1),
@@ -55,7 +55,7 @@ func TestSeedChokerRoundRobinQuota(t *testing.T) {
 	old.UploadedInLastRound = 100
 	old.LastUnchokedAt = now.Add(-2 * time.Minute)
 	newPeer := seedChokerTestPeer(2)
-	planner := seedChokerPlanner{config: seedChokerConfig{
+	planner := seedChokerPlanner{config: SeedChokerConfig{
 		Enabled:            true,
 		UploadSlots:        1,
 		MinimumServiceTime: time.Minute,
@@ -78,18 +78,18 @@ func TestSeedChokerModes(t *testing.T) {
 	peers[1].PiecesHeld = 5
 	peers[2].PiecesHeld = 10
 	peers[1].UploadedInLastRound = 100
-	planner := seedChokerPlanner{config: seedChokerConfig{
+	planner := seedChokerPlanner{config: SeedChokerConfig{
 		Enabled:         true,
 		UploadSlots:     2,
 		OptimisticSlots: 0,
-		Mode:            seedChokerAntiLeech,
+		Mode:            SeedChokerAntiLeech,
 	}}
 	decisions := planner.plan(peers, now, 100, 1000)
 	if got := seedChokerDecisionIDs(decisions); !reflect.DeepEqual(got, []byte{1, 3}) {
 		t.Fatalf("anti-leech selected peers = %v", got)
 	}
 
-	planner.config.Mode = seedChokerFastestUpload
+	planner.config.Mode = SeedChokerFastestUpload
 	planner.config.UploadSlots = 1
 	peers[1].UploadedInLastRound = 200
 	decisions = planner.plan(peers, now, 100, 1000)
@@ -110,7 +110,7 @@ func TestSeedChokerOptimisticRotation(t *testing.T) {
 	peers[1].LastOptimisticAt = now.Add(-3 * time.Minute)
 	peers[2].LastOptimisticAt = now.Add(-2 * time.Minute)
 	peers[3].LastOptimisticAt = now.Add(-time.Minute)
-	planner := seedChokerPlanner{config: seedChokerConfig{
+	planner := seedChokerPlanner{config: SeedChokerConfig{
 		Enabled:         true,
 		UploadSlots:     2,
 		OptimisticSlots: 1,
@@ -129,7 +129,7 @@ func TestSeedChokerOptimisticRotation(t *testing.T) {
 
 func TestSeedChokerDeterministicTieBreak(t *testing.T) {
 	now := time.Unix(1000, 0)
-	planner := seedChokerPlanner{config: seedChokerConfig{
+	planner := seedChokerPlanner{config: SeedChokerConfig{
 		Enabled:     true,
 		UploadSlots: 2,
 	}}
@@ -141,5 +141,91 @@ func TestSeedChokerDeterministicTieBreak(t *testing.T) {
 	second := planner.plan([]seedChokerPeer{peers[1], peers[0]}, now, 100, 1000)
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("non-deterministic plans: %v != %v", first, second)
+	}
+}
+
+func TestSeedChokerFeatureOffAllowsUpload(t *testing.T) {
+	tor := &Torrent{cl: &Client{config: &ClientConfig{
+		SeedChoker: DefaultSeedChokerConfig(),
+	}}}
+	if !tor.seedChokerAllowsUpload(&PeerConn{}) {
+		t.Fatal("disabled seed choker restricted upload")
+	}
+}
+
+func TestSeedChokerStateRoundInterval(t *testing.T) {
+	now := time.Unix(1000, 0)
+	config := DefaultSeedChokerConfig()
+	config.Enabled = true
+	config.UploadSlots = 1
+	config.OptimisticSlots = 0
+	config.RoundInterval = 10 * time.Second
+	peers := []seedChokerPeer{
+		seedChokerTestPeer(1),
+		seedChokerTestPeer(2),
+	}
+	var state seedChokerState
+	if !state.update(peers, config, now, 100, 1000) {
+		t.Fatal("first plan did not change selection")
+	}
+	if _, ok := state.selected[peers[0].ID]; !ok {
+		t.Fatalf("missing first selection: %+v", state.selected)
+	}
+	if state.update(peers, config, now.Add(5*time.Second), 100, 1000) {
+		t.Fatal("selection changed before the round interval")
+	}
+	peers[0].UploadedInLastRound = 0
+	peers[1].UploadedInLastRound = 100
+	if !state.update(peers, config, now.Add(10*time.Second), 100, 1000) {
+		t.Fatal("selection did not change at the next round")
+	}
+	if _, ok := state.selected[peers[1].ID]; !ok {
+		t.Fatalf("missing rotated selection: %+v", state.selected)
+	}
+}
+
+func TestSeedChokerUploadIntegration(t *testing.T) {
+	config := DefaultSeedChokerConfig()
+	config.Enabled = true
+	config.UploadSlots = 8
+	config.OptimisticSlots = 1
+	config.RoundInterval = 100 * time.Millisecond
+	scenario := swarmScenario{
+		Name:                   "seed-choker",
+		Profile:                swarmProfileSynthetic,
+		Seeds:                  1,
+		Leechers:               2,
+		PieceLength:            32 << 10,
+		Pieces:                 4,
+		DropCompletedPeerConns: false,
+		SeedChoker:             config,
+		Timeout:                10 * time.Second,
+	}
+	fixture := newSwarmFixture(t, scenario)
+	seedClient := newSwarmClient(t, fixture.seedDataDir, true, scenario, 2)
+	defer seedClient.Close()
+	seedTorrent := addSwarmTorrent(t, seedClient, fixture, true)
+	leecherClients := make([]*Client, 0, 2)
+	leecherTorrents := make([]*Torrent, 0, 2)
+	for range 2 {
+		leecherClient := newSwarmClient(t, t.TempDir(), false, scenario, 3)
+		leecherClients = append(leecherClients, leecherClient)
+		leecherTorrents = append(leecherTorrents, addSwarmTorrent(t, leecherClient, fixture, false))
+		defer leecherClient.Close()
+	}
+	start := time.Now()
+	for _, leecherTorrent := range leecherTorrents {
+		leecherTorrent.AddClientPeer(seedClient)
+	}
+	completion, _ := waitForSwarmCompletion(t, leecherTorrents, scenario.Pieces, start, scenario.Timeout)
+	if len(completion) != len(leecherTorrents) {
+		t.Fatalf("seed choker transfer incomplete: %+v", completion)
+	}
+	seedClient.rLock()
+	rounds := seedTorrent.seedChoker.rounds
+	selections := seedTorrent.seedChoker.selections
+	seedClient.rUnlock()
+	if rounds == 0 || selections == 0 {
+		t.Fatalf("seed choker did not run: rounds=%d selections=%d", rounds, selections)
 	}
 }

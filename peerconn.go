@@ -1251,7 +1251,7 @@ func (c *PeerConn) uploadAllowed() bool {
 		return false
 	}
 	if c.t.seeding() {
-		return true
+		return c.t.seedChokerAllowsUpload(c)
 	}
 	if !c.peerHasWantedPieces() {
 		return false

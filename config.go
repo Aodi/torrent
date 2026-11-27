@@ -122,6 +122,9 @@ type ClientConfig struct {
 	// Upload even after there's nothing in it for us. By default uploading is
 	// not altruistic, we'll only upload to encourage the peer to reciprocate.
 	Seed bool `long:"seed"`
+	// SeedChoker controls upload-slot selection while this Client is seeding.
+	// It is disabled by default.
+	SeedChoker SeedChokerConfig
 	// Only applies to chunks uploaded to peers, to maintain responsiveness communicating local
 	// Client state to peers. Each limiter token represents one byte. The Limiter's burst must be
 	// large enough to fit a whole chunk, which is usually 16 KiB (see TorrentSpec.ChunkSize). If
@@ -332,6 +335,7 @@ func NewDefaultClientConfig() *ClientConfig {
 		HandshakesTimeout:              4 * time.Second,
 		KeepAliveTimeout:               time.Minute,
 		MaxAllocPeerRequestDataPerConn: 1 << 20,
+		SeedChoker:                     DefaultSeedChokerConfig(),
 		ListenHost:                     func(string) string { return "" },
 		UploadRateLimiter:              unlimited,
 		DisableAcceptRateLimiting:      true,

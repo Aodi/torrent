@@ -137,6 +137,7 @@ type Torrent struct {
 	// Active peer connections, running message stream loops. TODO: Make this open (not-closed)
 	// connections only.
 	conns               map[*PeerConn]struct{}
+	seedChoker          seedChokerState
 	maxEstablishedConns int
 	// Set of addrs to which we're attempting to connect. Connections are
 	// half-open until all handshakes are completed.
@@ -1233,6 +1234,9 @@ func (t *Torrent) numPiecesCompleted() (num pieceIndex) {
 func (t *Torrent) close(wg *sync.WaitGroup) {
 	// Should only be called from the Client.
 	panicif.False(t.closed.Set())
+	if t.seedChoker.timer != nil {
+		t.seedChoker.timer.Stop()
+	}
 	t.eachShortInfohash(func(short [20]byte) {
 		delete(t.cl.torrentsByShortHash, short)
 	})

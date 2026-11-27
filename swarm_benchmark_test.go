@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,7 @@ type swarmScenario struct {
 	HalfOpenConns            int
 	TotalHalfOpenConns       int
 	DropCompletedPeerConns   bool
+	SeedChoker               SeedChokerConfig
 	SeedUploadBytesPerSecond int64
 	LeecherUploadBytesPerSec int64
 	LeecherDownloadBytesSec  int64
@@ -64,6 +66,9 @@ type swarmResult struct {
 	TotalHalfOpenConns    int                   `json:"total_half_open_connections"`
 	LeecherPeerFanout     int                   `json:"leecher_peer_fanout"`
 	DropCompletedPeers    bool                  `json:"drop_completed_peers"`
+	SeedChokerEnabled     bool                  `json:"seed_choker_enabled"`
+	SeedChokerMode        string                `json:"seed_choker_mode"`
+	SeedChokerSlots       int                   `json:"seed_choker_slots"`
 	SeedUploadLimit       int64                 `json:"seed_upload_limit_bytes_per_second"`
 	LeecherUploadLimit    int64                 `json:"leecher_upload_limit_bytes_per_second"`
 	LeecherDownloadLimit  int64                 `json:"leecher_download_limit_bytes_per_second"`
@@ -119,6 +124,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			PieceLength:       256 << 10,
 			Pieces:            8,
 			LeecherPeerFanout: 1,
+			SeedChoker:        DefaultSeedChokerConfig(),
 			Timeout:           2 * time.Minute,
 		}
 	case swarmProfileBreezeProduction:
@@ -134,6 +140,7 @@ func swarmScenarioForProfile(tb testing.TB, profile string) swarmScenario {
 			HalfOpenConns:          8,
 			TotalHalfOpenConns:     8,
 			DropCompletedPeerConns: false,
+			SeedChoker:             DefaultSeedChokerConfig(),
 			Timeout:                5 * time.Minute,
 		}
 	default:
@@ -223,6 +230,7 @@ func newSwarmClient(
 	cfg.MaxAllocPeerRequestDataPerConn = 1 << 20
 	cfg.EstablishedConnsPerTorrent = maxPeers
 	cfg.DropMutuallyCompletePeers = scenario.DropCompletedPeerConns
+	cfg.SeedChoker = scenario.SeedChoker
 	if scenario.HalfOpenConns > 0 {
 		cfg.HalfOpenConnsPerTorrent = scenario.HalfOpenConns
 	}
@@ -347,6 +355,9 @@ func runSwarmScenario(tb testing.TB, scenario swarmScenario) swarmResult {
 		TotalHalfOpenConns:    scenario.TotalHalfOpenConns,
 		LeecherPeerFanout:     scenario.LeecherPeerFanout,
 		DropCompletedPeers:    scenario.DropCompletedPeerConns,
+		SeedChokerEnabled:     scenario.SeedChoker.Enabled,
+		SeedChokerMode:        scenario.SeedChoker.Mode.String(),
+		SeedChokerSlots:       scenario.SeedChoker.UploadSlots,
 		SeedUploadLimit:       scenario.SeedUploadBytesPerSecond,
 		LeecherUploadLimit:    scenario.LeecherUploadBytesPerSec,
 		LeecherDownloadLimit:  scenario.LeecherDownloadBytesSec,
@@ -674,6 +685,37 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		"TORRENT_SWARM_DROP_COMPLETED_PEERS",
 		scenario.DropCompletedPeerConns,
 	)
+	scenario.SeedChoker.Enabled = envBool(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER",
+		scenario.SeedChoker.Enabled,
+	)
+	scenario.SeedChoker.Mode = envSeedChokerMode(tb, scenario.SeedChoker.Mode)
+	scenario.SeedChoker.UploadSlots = envInt(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER_SLOTS",
+		scenario.SeedChoker.UploadSlots,
+	)
+	scenario.SeedChoker.OptimisticSlots = envInt(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER_OPTIMISTIC_SLOTS",
+		scenario.SeedChoker.OptimisticSlots,
+	)
+	scenario.SeedChoker.RoundInterval = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER_ROUND_SECONDS",
+		int(scenario.SeedChoker.RoundInterval/time.Second),
+	)) * time.Second
+	scenario.SeedChoker.MinimumServiceTime = time.Duration(envInt(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER_MIN_SERVICE_SECONDS",
+		int(scenario.SeedChoker.MinimumServiceTime/time.Second),
+	)) * time.Second
+	scenario.SeedChoker.PieceQuota = envInt(
+		tb,
+		"TORRENT_SWARM_SEED_CHOKER_PIECE_QUOTA",
+		scenario.SeedChoker.PieceQuota,
+	)
 	scenario.SeedUploadBytesPerSecond = int64(
 		envInt(tb, "TORRENT_SWARM_SEED_UPLOAD_BPS", int(scenario.SeedUploadBytesPerSecond)),
 	)
@@ -687,6 +729,25 @@ func swarmScenarioFromEnv(tb testing.TB) swarmScenario {
 		envInt(tb, "TORRENT_SWARM_TIMEOUT_SECONDS", int(scenario.Timeout/time.Second)),
 	) * time.Second
 	return scenario
+}
+
+func envSeedChokerMode(tb testing.TB, fallback SeedChokerMode) SeedChokerMode {
+	tb.Helper()
+	value := os.Getenv("TORRENT_SWARM_SEED_CHOKER_MODE")
+	if value == "" {
+		return fallback
+	}
+	switch strings.ToLower(value) {
+	case "round-robin", "round_robin", "roundrobin":
+		return SeedChokerRoundRobin
+	case "anti-leech", "anti_leech", "antileech":
+		return SeedChokerAntiLeech
+	case "fastest-upload", "fastest_upload", "fastest":
+		return SeedChokerFastestUpload
+	default:
+		tb.Fatalf("unknown seed choker mode %q", value)
+		panic("unreachable")
+	}
 }
 
 func TestSwarmProductionProfile(t *testing.T) {

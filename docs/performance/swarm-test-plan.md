@@ -97,6 +97,7 @@ Optional cases:
 
 - eight peers with fewer than eight slots: all selected;
 - more peers than slots: exact slot count selected;
+- an optimistic slot can bootstrap a connected peer before it becomes interested;
 - completed quota loses preference after the minimum service time;
 - peer with recent useful progress wins tie-breaks;
 - rotating optimistic peer is selected exactly once per cycle;

@@ -50,6 +50,13 @@ Configuration is supplied through environment variables:
 | `TORRENT_SWARM_HALF_OPEN_CONNS` | Per-torrent half-open limit |
 | `TORRENT_SWARM_TOTAL_HALF_OPEN_CONNS` | Client-wide half-open limit |
 | `TORRENT_SWARM_DROP_COMPLETED_PEERS` | Drop connections after both sides complete |
+| `TORRENT_SWARM_SEED_CHOKER` | Enable the seed upload choker |
+| `TORRENT_SWARM_SEED_CHOKER_MODE` | `round-robin`, `anti-leech`, or `fastest-upload` |
+| `TORRENT_SWARM_SEED_CHOKER_SLOTS` | Total seed upload slots |
+| `TORRENT_SWARM_SEED_CHOKER_OPTIMISTIC_SLOTS` | Rotating optimistic slots |
+| `TORRENT_SWARM_SEED_CHOKER_ROUND_SECONDS` | Choker round interval |
+| `TORRENT_SWARM_SEED_CHOKER_MIN_SERVICE_SECONDS` | Minimum uninterrupted service time |
+| `TORRENT_SWARM_SEED_CHOKER_PIECE_QUOTA` | Pieces allowed before quota rotation |
 | `TORRENT_SWARM_SEED_UPLOAD_BPS` | Seed upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_UPLOAD_BPS` | Leecher upload limit in bytes/second |
 | `TORRENT_SWARM_LEECHER_DOWNLOAD_BPS` | Leecher download limit in bytes/second |
