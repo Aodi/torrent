@@ -59,9 +59,12 @@ the peer has unchoked us but makes no useful progress for the configured timeout
 
 ## Decision
 
-The 16-slot upload choker plus choke-aware five-second request recovery is the
-leading experimental configuration for a swarm with one seed and many
-downloaders.
+Update 2026-11-30: Linux packet-level netem testing in
+`linux-netem-results.md` supersedes the timeout choice below. The leading
+configuration is now 16 upload slots with ten-second request recovery.
+
+The 16-slot upload choker plus choke-aware five-second request recovery was the
+leading experimental configuration from the Windows loopback matrix.
 
 Do not enable it by default yet. Next:
 

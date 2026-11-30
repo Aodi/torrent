@@ -69,6 +69,9 @@ connection setup.
 
 Do not change production defaults from this RTT matrix.
 
+The user-space dialer was superseded for final network conclusions by the Linux
+packet-level netem runs in `linux-netem-results.md`.
+
 Keep the user-space dialer for correlated control-plane tests. For final target
 throughput, use packet-level shaping in a Linux CI runner or VM with
 pre-authorized `sudo tc netem`, not Windows UAC-driven shaping.
