@@ -35,6 +35,7 @@ import (
 	"github.com/anacrolix/torrent/mse"
 	pp "github.com/anacrolix/torrent/peer_protocol"
 	utHolepunch "github.com/anacrolix/torrent/peer_protocol/ut-holepunch"
+	typedRoaring "github.com/anacrolix/torrent/typed-roaring"
 )
 
 type PeerStatus struct {
@@ -142,7 +143,12 @@ type PeerConn struct {
 	unreadPeerRequests map[Request]struct{}
 	readyPeerRequests  map[Request]peerRequestData
 	// Pieces advertised to this peer in experimental super-seeding mode.
-	superSeedPieces map[pieceIndex]struct{}
+	superSeedPieces map[pieceIndex]time.Time
+	// A peer that repeatedly lets super-seeding assignments expire is deprioritized for one lease.
+	superSeedLeaseBlockedUntil time.Time
+	// Remaining Have messages after super seeding exits. Draining these from the writer avoids a
+	// large burst while the Torrent lock is held.
+	superSeedPendingHaves typedRoaring.Bitmap[pieceIndex]
 	// Total peer request data buffered has decreased, so the server can read more.
 	peerRequestDataAllocDecreased chansync.BroadcastCond
 	// A routine is handling buffering peer request data.
@@ -506,6 +512,10 @@ func (cn *PeerConn) fillWriteBuffer() {
 		// knowledge of write buffers.
 		return
 	}
+	cn.fillSuperSeedPendingHaves()
+	if cn.messageWriter.writeBuffer.Len() > writeBufferLowWaterLen {
+		return
+	}
 	cn.requestMissingHashes()
 	cn.maybeUpdateActualRequestState()
 	if cn.pex.IsEnabled() {
@@ -516,14 +526,25 @@ func (cn *PeerConn) fillWriteBuffer() {
 	cn.upload(cn.write)
 }
 
-func (cn *PeerConn) have(piece pieceIndex) {
+func (cn *PeerConn) have(piece pieceIndex) bool {
 	if !cn.wireState.SentHave(piece) {
-		return
+		return true
 	}
-	cn.write(pp.Message{
+	return cn.write(pp.Message{
 		Type:  pp.Have,
 		Index: pp.Integer(piece),
 	})
+}
+
+func (cn *PeerConn) fillSuperSeedPendingHaves() {
+	const maxHavesPerTurn = 256
+	for n := 0; n < maxHavesPerTurn && !cn.superSeedPendingHaves.IsEmpty(); n++ {
+		piece := pieceIndex(cn.superSeedPendingHaves.Minimum())
+		cn.superSeedPendingHaves.Remove(piece)
+		if !cn.have(piece) {
+			return
+		}
+	}
 }
 
 func (cn *PeerConn) postBitfield() {
@@ -580,6 +601,7 @@ func (cn *PeerConn) peerSentHave(piece pieceIndex) error {
 		return err
 	}
 	cn.t.incPieceAvailability(piece)
+	cn.t.superSeedPieceGainedLocked(piece)
 	if cn.t.wantPieceIndex(piece) {
 		cn.onNeedUpdateRequests("have")
 	}
@@ -613,16 +635,23 @@ func (cn *PeerConn) peerSentHaveNone() error {
 // the set of conns with all pieces, and requests.
 func (cn *PeerConn) applyPiecesChange(change *peerWire.PiecesChange, reason updateRequestReason) {
 	t := cn.t
+	if t.superSeeding && change.WasAll && !change.NowAll {
+		for piece := pieceIndex(0); piece < t.numPieces(); piece++ {
+			t.superSeedPieceLostLocked(piece)
+		}
+	}
 	if change.WasAll && !change.NowAll {
 		t.deleteConnWithAllPieces(cn)
 	}
 	change.Lost.Iterate(func(x uint32) bool {
+		t.superSeedPieceLostLocked(pieceIndex(x))
 		t.decPieceAvailability(pieceIndex(x))
 		return true
 	})
 	shouldUpdateRequests := false
 	change.Gained.Iterate(func(x uint32) bool {
 		pi := pieceIndex(x)
+		t.superSeedPieceGainedLocked(pi)
 		if !shouldUpdateRequests && t.wantPieceIndex(pi) {
 			shouldUpdateRequests = true
 		}
@@ -630,6 +659,11 @@ func (cn *PeerConn) applyPiecesChange(change *peerWire.PiecesChange, reason upda
 		return true
 	})
 	if change.NowAll {
+		if t.superSeeding && !change.WasAll {
+			for piece := pieceIndex(0); piece < t.numPieces(); piece++ {
+				t.superSeedPieceGainedLocked(piece)
+			}
+		}
 		t.addConnWithAllPieces(cn)
 		shouldUpdateRequests = !t._pendingPieces.IsEmpty()
 	}
@@ -723,9 +757,7 @@ func (c *PeerConn) onReadRequest(r Request, startFetch bool) error {
 	if c.t.superSeeding && int(r.Index) >= 0 && int(r.Index) < c.t.numPieces() &&
 		!c.t.superSeedAllowsPiece(c, pieceIndex(r.Index)) {
 		torrent.Add("super seeding requests rejected", 1)
-		if c.fastEnabled() {
-			c.reject(r)
-		}
+		c.useBestReject(r)
 		return nil
 	}
 	check, action := c.wireState.RecvRequest(r, localClientReqq)
@@ -1282,9 +1314,11 @@ func (c *PeerConn) handleMessage(msg *pp.Message, st *readLoopState) (err error)
 		c.updateExpectingChunks()
 	case pp.Interested:
 		c.wireState.RecvInterested(true)
+		c.t.superSeedPeerInterestedLocked(c, true)
 		c.tickleWriter()
 	case pp.NotInterested:
 		c.wireState.RecvInterested(false)
+		c.t.superSeedPeerInterestedLocked(c, false)
 		// We don't clear their requests since it isn't clear in the spec.
 		// We'll probably choke them for this, which will clear them if
 		// appropriate, and is clearly specified.

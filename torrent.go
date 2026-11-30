@@ -240,6 +240,7 @@ type Torrent struct {
 
 	superSeeding       bool
 	superSeedingConfig SuperSeedingConfig
+	superSeedingState  superSeedingState
 }
 
 type torrentTrackerAnnouncerKey struct {
@@ -1251,6 +1252,9 @@ func (t *Torrent) close(wg *sync.WaitGroup) {
 	if t.seedChoker.timer != nil {
 		t.seedChoker.timer.Stop()
 	}
+	if t.superSeedingState.timer != nil {
+		t.superSeedingState.timer.Stop()
+	}
 	t.eachShortInfohash(func(short [20]byte) {
 		delete(t.cl.torrentsByShortHash, short)
 	})
@@ -2235,6 +2239,9 @@ func (t *Torrent) deletePeerConn(c *PeerConn) (ret bool) {
 		// if the connection has been deleted.
 	}
 	_, ret = t.conns[c]
+	if ret {
+		t.superSeedPeerDisconnectedLocked(c)
+	}
 	delete(t.conns, c)
 	if ret && c.wireState.PeerMetadataSize() != 0 {
 		// The conn no longer counts towards the metadata size.

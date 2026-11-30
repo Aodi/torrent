@@ -1403,7 +1403,9 @@ func (pc *PeerConn) sendInitialMessages() {
 	}
 	func() {
 		if t.superSeeding {
-			t.assignSuperSeedPiecesLocked(pc)
+			now := time.Now()
+			t.assignSuperSeedPiecesLocked(pc, now)
+			t.scheduleSuperSeedLeaseTimerLocked(now)
 			return
 		}
 		if pc.fastEnabled() {
