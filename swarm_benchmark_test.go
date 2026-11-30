@@ -577,27 +577,26 @@ func swarmTorrentDiagnostic(t *Torrent) string {
 	defer t.cl.unlock()
 	var b strings.Builder
 	peers := 0
-	t.iterPeers(func(p *Peer) {
+	for p := range t.conns {
 		peers++
 		fmt.Fprintf(&b, " peer=%d addr=%v useful=%d", peers-1, p.RemoteAddr, p._stats.BytesReadUsefulData.Int64())
-		pc, ok := p.TryAsPeerConn()
-		if !ok || pc.wireState == nil {
-			fmt.Fprint(&b, " non-peer-wire")
-			return
+		if p.wireState == nil {
+			fmt.Fprint(&b, " no-wire-state")
+			continue
 		}
 		fmt.Fprintf(
 			&b,
 			" interested=%v peer-choking=%v peer-interested=%v choking=%v requests=%d cancels=%d remote-pieces=%d last-useful=%v",
-			pc.wireState.Interested(),
-			pc.wireState.PeerChoking(),
-			pc.wireState.PeerInterested(),
-			pc.wireState.Choking(),
-			pc.wireState.NumRequests(),
-			pc.wireState.NumCancelled(),
+			p.wireState.Interested(),
+			p.wireState.PeerChoking(),
+			p.wireState.PeerInterested(),
+			p.wireState.Choking(),
+			p.wireState.NumRequests(),
+			p.wireState.NumCancelled(),
 			p.peerPieces().GetCardinality(),
 			p.lastUsefulChunkReceived,
 		)
-	})
+	}
 	fmt.Fprintf(&b, " peers=%d", peers)
 	return b.String()
 }

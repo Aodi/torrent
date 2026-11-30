@@ -13,6 +13,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -22,8 +24,6 @@ import (
 	"github.com/anacrolix/log"
 	"github.com/anacrolix/missinggo/v2/panicif"
 	"github.com/anacrolix/multiless"
-
-	"golang.org/x/time/rate"
 
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/internal/fast"
@@ -45,9 +45,57 @@ type PeerStatus struct {
 
 // Maintains the state of a BitTorrent-protocol based connection with a peer.
 type PeerConn struct {
-	Peer
+	// First for the alignment of its stats.
+	chunkSourceState
+	closedState
 
-	// Move to PeerConn?
+	cl *Client
+	t  *Torrent
+
+	callbacks *Callbacks
+
+	RemoteAddr PeerRemoteAddr
+	Discovery  PeerSource
+	trusted    bool
+
+	logger  log.Logger
+	slogger *slog.Logger
+
+	// Set for peers that can be banned by address.
+	bannableAddr g.Option[bannableAddr]
+
+	outgoing bool
+	Network  string
+	// The local address as observed by the remote peer. WebRTC seems to get this right without needing hints from the
+	// config.
+	localPublicAddr peerLocalPublicAddr
+	// True if the connection is operating over MSE obfuscation.
+	headerEncrypted bool
+	cryptoMethod    mse.CryptoMethod
+
+	lastMessageReceived time.Time
+	completedHandshake  time.Time
+	lastChunkSent       time.Time
+
+	// Stuff controlled by the local peer.
+	needRequestUpdate     updateRequestReason
+	updateRequestsTimer   *releasedTimer
+	requestStallTimer     *releasedTimer
+	requestProgressAt     time.Time
+	lastRequestUpdate     time.Time
+	peakRequests          maxRequests
+	adaptiveRequestWindow int
+	lastBecameInterested  time.Time
+	priorInterest         time.Duration
+
+	// What the peer told us in its extended handshake. Embedded so its fields, like
+	// PeerExtensionIDs and PeerPrefersEncryption, keep their selectors on PeerConn.
+	peerExtendedHandshake
+
+	// The torrent whose download limiter limits this connection's reads (torrent_rate.go). Set
+	// with t, and read by the reading goroutine, which can't take the client lock.
+	limitedBy atomic.Pointer[Torrent]
+
 	protocolLogger log.Logger
 
 	// BEP 52
@@ -105,10 +153,6 @@ type PeerConn struct {
 	reconciledHandshakeStats bool
 }
 
-func (*PeerConn) allConnStatsImplField(stats *AllConnStats) *ConnStats {
-	return &stats.PeerConns
-}
-
 func (cn *PeerConn) lastWriteUploadRate() float64 {
 	cn.messageWriter.mu.Lock()
 	defer cn.messageWriter.mu.Unlock()
@@ -132,7 +176,42 @@ func (cn *PeerConn) pexStatus() string {
 	)
 }
 
-func (cn *PeerConn) peerImplStatusLines() []string {
+func (cn *PeerConn) writeStatus(w io.Writer) {
+	// \t isn't preserved in <pre> blocks?
+	if cn.closed.IsSet() {
+		fmt.Fprint(w, "CLOSED: ")
+	}
+	fmt.Fprintln(w, strings.Join(cn.statusLines(), "\n"))
+	cn.writeConnStatus(w)
+	cn.chunkSourceState.writeStatus(w)
+}
+
+func (cn *PeerConn) source() *chunkSourceState {
+	return &cn.chunkSourceState
+}
+
+func (cn *PeerConn) Stats() (ret PeerStats) {
+	l := cn.locker()
+	l.RLock()
+	defer l.RUnlock()
+	ret = cn.baseStats()
+	ret.LastWriteUploadRate = cn.lastWriteUploadRate()
+	ret.RemotePieceCount = cn.remotePieceCount()
+	return
+}
+
+func (cn *PeerConn) Close() error {
+	l := cn.locker()
+	l.Lock()
+	defer l.Unlock()
+	cn.close()
+	return nil
+}
+
+// Returns the PeerConn from a ChunkSource if it is one. Always succeeds on a PeerConn.
+func (cn *PeerConn) TryAsPeerConn() (*PeerConn, bool) { return cn, true }
+
+func (cn *PeerConn) statusLines() []string {
 	return []string{
 		cn.connString,
 		fmt.Sprintf("peer id: %+q", cn.PeerID),
@@ -191,7 +270,12 @@ func (cn *PeerConn) peerHasAllPieces() (all, known bool) {
 	if cn.wireState == nil {
 		return false, false
 	}
-	return cn.wireState.PeerHasAllPieces(cn.t.numPiecesOption())
+	// The Torrent isn't known until the handshake names it.
+	var numPieces g.Option[pieceIndex]
+	if cn.t != nil {
+		numPieces = cn.t.numPiecesOption()
+	}
+	return cn.wireState.PeerHasAllPieces(numPieces)
 }
 
 func (cn *PeerConn) onGotInfo(info *metainfo.Info) {
@@ -246,7 +330,20 @@ func (cn *PeerConn) utp() bool {
 	return parseNetworkString(cn.Network).Udp
 }
 
-func (cn *PeerConn) onClose() {
+func (cn *PeerConn) close() {
+	if !cn.beginClose() {
+		return
+	}
+	if cn.updateRequestsTimer != nil {
+		cn.updateRequestsTimer.Stop()
+	}
+	if cn.requestStallTimer != nil {
+		cn.requestStallTimer.Stop()
+	}
+	if cn.t != nil {
+		// Before the wireState, which has the peer's pieces, is dropped.
+		cn.t.decPeerPieceAvailability(cn)
+	}
 	if cn.t != nil {
 		// Removing the conn from the Torrent straight away means nothing there reaches it after its
 		// wireState is gone. deletePeerConn calls onWireClosed.
@@ -263,6 +360,9 @@ func (cn *PeerConn) onClose() {
 	}
 	if cb := cn.callbacks.PeerConnClosed; cb != nil {
 		cb(cn)
+	}
+	for _, f := range cn.callbacks.PeerClosed {
+		f(cn)
 	}
 }
 
@@ -514,7 +614,7 @@ func (cn *PeerConn) peerSentHaveNone() error {
 func (cn *PeerConn) applyPiecesChange(change *peerWire.PiecesChange, reason updateRequestReason) {
 	t := cn.t
 	if change.WasAll && !change.NowAll {
-		t.deleteConnWithAllPieces(&cn.Peer)
+		t.deleteConnWithAllPieces(cn)
 	}
 	change.Lost.Iterate(func(x uint32) bool {
 		t.decPieceAvailability(pieceIndex(x))
@@ -530,7 +630,7 @@ func (cn *PeerConn) applyPiecesChange(change *peerWire.PiecesChange, reason upda
 		return true
 	})
 	if change.NowAll {
-		t.addConnWithAllPieces(&cn.Peer)
+		t.addConnWithAllPieces(cn)
 		shouldUpdateRequests = !t._pendingPieces.IsEmpty()
 	}
 	if shouldUpdateRequests {
@@ -590,11 +690,18 @@ func (c *PeerConn) reject(r Request) {
 }
 
 func (c *PeerConn) maximumPeerRequestChunkLength() (_ g.Option[int]) {
-	uploadRateLimiter := c.t.cl.config.UploadRateLimiter
-	if uploadRateLimiter.Limit() == rate.Inf {
+	burst := -1
+	if l := limiting(c.t.cl.config.UploadRateLimiter); l != nil {
+		burst = l.Burst()
+	}
+	// The torrent's own upload limiter too: the smaller burst of the two.
+	if l := limiting(c.t.rateLimiters.up.Load()); l != nil && (burst < 0 || l.Burst() < burst) {
+		burst = l.Burst()
+	}
+	if burst < 0 {
 		return
 	}
-	return g.Some(uploadRateLimiter.Burst())
+	return g.Some(burst)
 }
 
 func (me *PeerConn) numPeerRequests() int {
@@ -921,222 +1028,331 @@ func (c *PeerConn) mainReadLoop() (err error) {
 	}()
 	t := c.t
 	cl := t.cl
-
+	st := readLoopState{c: c}
+	// Called with the Torrent's domain held. Everything here runs without it: state is only
+	// touched from st.turn, which runs with the domain held (see Torrent.callDomainTurn), or in
+	// exclusive mode.
+	t.unlockDomain()
+	defer func() {
+		// The caller expects the domain back. Don't leave chunks half received.
+		st.writeChunks()
+		t.lockDomain()
+		st.finishChunkWrites()
+	}()
 	decoder := pp.Decoder{
 		R:         bufio.NewReaderSize(c.r, 1<<17),
 		MaxLength: 4 * pp.Integer(max(int64(t.chunkSize), defaultChunkSize)),
 		Pool:      &t.chunkPool,
 	}
-	lockedDecodes := 0
-	// Chunks from consecutive buffered Piece messages, written to storage together so the client
-	// lock is released once per batch rather than once per chunk.
-	var chunkWrites []bufferedChunkWrite
-	flushChunkWrites := func() {
-		if len(chunkWrites) == 0 {
+	for {
+		// Chunks that have been written need their results applied before anything can block.
+		writesPending := len(st.chunkWrites) != 0
+		if !writesPending {
+			// Replies to the peer are buffered by turns. Stop reading until the writer catches up.
+			if wait, taken := c.messageWriter.readLoopShouldWait(); wait {
+				select {
+				case <-taken:
+				case <-c.closed.Done():
+				}
+				if t.closed.IsSet() || c.closed.IsSet() {
+					return nil
+				}
+				continue
+			}
+		}
+		if st.next == len(st.msgs) && (!writesPending || fullMessageBuffered(decoder.R)) {
+			st.decode(&decoder)
+		}
+		t.callDomainTurn(st.turn)
+		if st.exclusivePending {
+			// The next message may touch Client-wide state.
+			st.exclusivePending = false
+			cl.lock()
+			st.handleNext()
+			cl.unlock()
+		}
+		if st.done {
+			return st.err
+		}
+		st.writeChunks()
+	}
+}
+
+// What a conn's read loop hands to its turns. The read loop decodes messages and writes chunks to
+// storage without holding the domain. Turns handle the messages and apply the results of the writes.
+type readLoopState struct {
+	c *PeerConn
+	// Decoded messages. Those before next have been handled.
+	msgs []pp.Message
+	next int
+	// An error from decoding the message that would follow msgs.
+	decodeErr error
+	// Chunks from Piece messages that have been handled. The read loop writes them to storage
+	// after the turn that added them, and the next turn applies the results. They are batched so
+	// that the write costs one turn rather than one per chunk.
+	chunkWrites []bufferedChunkWrite
+	// The next message must be handled in exclusive mode. See needsExclusive.
+	exclusivePending bool
+	// The read loop should return err, which may be nil.
+	done bool
+	err  error
+}
+
+// Messages that may touch Client-wide state, such as extension messages that add peers or
+// metadata, are handled in exclusive mode rather than in a domain turn.
+func needsExclusive(msg *pp.Message) bool {
+	if msg.Keepalive {
+		return false
+	}
+	switch msg.Type {
+	case pp.Extended, pp.Port, pp.Hashes, pp.HashRequest:
+		return true
+	}
+	return false
+}
+
+// Handles the next message. Reports false if the read loop is done.
+func (st *readLoopState) handleNext() bool {
+	c := st.c
+	t := c.t
+	msg := &st.msgs[st.next]
+	st.next++
+	// Do this before checking closed.
+	if cb := c.callbacks.ReadMessage; cb != nil {
+		cb(c, msg)
+	}
+	if t.closed.IsSet() || c.closed.IsSet() {
+		st.done = true
+		return false
+	}
+	err := c.handleMessage(msg, st)
+	if err != nil {
+		st.done = true
+		st.err = err
+		return false
+	}
+	return true
+}
+
+// Decodes a message, then any more that are already buffered and so can't block on the network.
+func (st *readLoopState) decode(decoder *pp.Decoder) {
+	clear(st.msgs)
+	st.msgs = st.msgs[:0]
+	st.next = 0
+	for {
+		st.msgs = append(st.msgs, pp.Message{})
+		err := decoder.Decode(&st.msgs[len(st.msgs)-1])
+		if err != nil {
+			st.msgs = st.msgs[:len(st.msgs)-1]
+			st.decodeErr = fmt.Errorf("decoding message: %w", err)
 			return
 		}
-		if t.closed.IsSet() {
-			// The storage may be closed. Drop the writes; the Torrent state no longer matters.
-			for _, cw := range chunkWrites {
-				cw.w.pw.decrementPendingWrites()
-				t.chunkPool.Put(cw.piecePtr)
-			}
-		} else {
-			cl.unlock()
-			for i := range chunkWrites {
-				chunkWrites[i].err = chunkWrites[i].w.write()
-			}
-			cl.lock()
-			for _, cw := range chunkWrites {
-				c.receiveChunkEpilogue(cw.w, cw.err)
-				t.chunkPool.Put(cw.piecePtr)
-			}
+		if len(st.msgs) >= maxReadLoopBatch || !fullMessageBuffered(decoder.R) {
+			return
 		}
-		clear(chunkWrites)
-		chunkWrites = chunkWrites[:0]
 	}
-	defer flushChunkWrites()
-	for {
-		// Replies to the peer are buffered from here. Stop reading until the writer catches up.
-		if wait, taken := c.messageWriter.readLoopShouldWait(); wait {
-			flushChunkWrites()
-			lockedDecodes = 0
-			cl.unlock()
-			select {
-			case <-taken:
-			case <-c.closed.Done():
-			}
-			cl.lock()
-			if t.closed.IsSet() || c.closed.IsSet() {
-				return nil
-			}
-			continue
-		}
-		// Keep batching only while the next message is a Piece that will be decoded without
-		// releasing the lock. Anything else must see the batch's effects first.
-		if len(chunkWrites) != 0 && (len(chunkWrites) >= maxChunkWriteBatch ||
-			lockedDecodes >= maxLockedDecodes ||
-			!bufferedMessageIsPiece(decoder.R)) {
-			flushChunkWrites()
-		}
-		var msg pp.Message
-		// Messages already in the buffer can be decoded without blocking, so keep the lock rather
-		// than handing it off per message. Cap the run so other conns get a turn.
-		if lockedDecodes < maxLockedDecodes && fullMessageBuffered(decoder.R) {
-			lockedDecodes++
-			err = decoder.Decode(&msg)
-			if err != nil {
-				err = fmt.Errorf("decoding message: %w", err)
-			}
-		} else {
-			lockedDecodes = 0
-			func() {
-				cl.unlock()
-				defer cl.lock()
-				err = decoder.Decode(&msg)
-				if err != nil {
-					err = fmt.Errorf("decoding message: %w", err)
-				}
-			}()
-		}
-		// Do this before checking closed.
-		if cb := c.callbacks.ReadMessage; cb != nil && err == nil {
-			cb(c, &msg)
-		}
-		if t.closed.IsSet() || c.closed.IsSet() {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		c.lastMessageReceived = time.Now()
-		if msg.Keepalive {
-			receivedKeepalives.Add(1)
-			continue
-		}
-		messageTypesReceived.Add(msg.Type.String(), 1)
-		if msg.Type.FastExtension() && !c.fastEnabled() {
-			runSafeExtraneous(func() { torrent.Add("fast messages received when extension is disabled", 1) })
-			return fmt.Errorf("received fast extension message (type=%v) but extension is disabled", msg.Type)
-		}
-		switch msg.Type {
-		case pp.Choke:
-			changed, dropped := c.wireState.RecvChoke()
-			if !changed {
-				break
-			}
-			// With the fast extension, wireState keeps our requests outstanding: we wait for the
-			// peer to either reject or satisfy them. Additionally, some peers may unchoke us and
-			// resume where they left off, we don't want to have piled on to those chunks in the
-			// meanwhile. I think a peer's ability to abuse this should be limited: they could let
-			// us request a lot of stuff, then choke us and never reject, but they're only a single
-			// peer, our chunk balancing should smooth over this abuse.
-			c.onDroppedRequests(dropped, "choked by non-fast PeerConn")
-			c.updateExpectingChunks()
-		case pp.Unchoke:
-			if !c.wireState.RecvUnchoke() {
-				// Some clients do this for some reason. Transmission doesn't error on this, so we
-				// won't for consistency.
-				c.logProtocolBehaviour(log.Debug, "received unchoke when already unchoked")
-				break
-			}
-			preservedCount := 0
-			c.requestIndexes().Requests.Iterate(func(x RequestIndex) bool {
-				if !c.wireState.PeerAllowedFast().Contains(c.t.pieceIndexOfRequestIndex(x)) {
-					preservedCount++
-				}
-				return true
-			})
-			if preservedCount != 0 {
-				// TODO: Yes this is a debug log but I'm not happy with the state of the logging lib
-				// right now.
-				c.protocolLogger.Levelf(log.Debug,
-					"%v requests were preserved while being choked (fast=%v)",
-					preservedCount,
-					c.fastEnabled())
+}
 
-				torrent.Add("requestsPreservedThroughChoking", int64(preservedCount))
-			}
-			if !c.t._pendingPieces.IsEmpty() {
-				c.onNeedUpdateRequests("unchoked")
-			}
-			c.updateExpectingChunks()
-		case pp.Interested:
-			c.wireState.RecvInterested(true)
-			c.tickleWriter()
-		case pp.NotInterested:
-			c.wireState.RecvInterested(false)
-			// We don't clear their requests since it isn't clear in the spec.
-			// We'll probably choke them for this, which will clear them if
-			// appropriate, and is clearly specified.
-		case pp.Have:
-			err = c.peerSentHave(pieceIndex(msg.Index))
-		case pp.Bitfield:
-			err = c.peerSentBitfield(msg.Bitfield)
-		case pp.Request:
-			r := newRequestFromMessage(&msg)
-			err = c.onReadRequest(r, true)
-			if err != nil {
-				err = fmt.Errorf("on reading request %v: %w", r, err)
-			}
-		case pp.Piece:
-			c.doChunkReadStats(int64(len(msg.Piece)))
-			var w *pendingChunkWrite
-			w, err = c.receiveChunkPrologue(&msg)
-			if w != nil {
-				// The batch owns the buffer until the chunk is written.
-				chunkWrites = append(chunkWrites, bufferedChunkWrite{w: w, piecePtr: msg.PiecePtr})
-			} else {
-				t.chunkPool.Put(msg.PiecePtr)
-			}
-			msg.Piece = nil
-			if err != nil {
-				err = fmt.Errorf("receiving chunk: %w", err)
-			}
-		case pp.Cancel:
-			req := newRequestFromMessage(&msg)
-			c.onPeerSentCancel(req)
-		case pp.Port:
-			c.onPeerSentPort(msg.Port)
-		case pp.Suggest:
-			torrent.Add("suggests received", 1)
-			log.Fmsg("peer suggested piece %d", msg.Index).AddValues(c, msg.Index).LogLevel(log.Debug, c.t.logger)
-			c.onNeedUpdateRequests("suggested")
-		case pp.HaveAll:
-			err = c.onPeerSentHaveAll()
-		case pp.HaveNone:
-			err = c.peerSentHaveNone()
-		case pp.Reject:
-			req := newRequestFromMessage(&msg)
-			if !c.remoteRejectedRequest(req) {
-				err = fmt.Errorf("received invalid reject for request %v", req)
-				c.protocolLogger.Levelf(log.Debug, "%v", err)
-			}
-		case pp.AllowedFast:
-			torrent.Add("allowed fasts received", 1)
-			log.Fmsg("peer allowed fast: %d", msg.Index).AddValues(c).LogLevel(log.Debug, c.t.logger)
-			// Record the allowed-fast piece so requesting.go and shouldRequestWithoutBias
-			// can serve requests for it while we are choked.
-			if !c.wireState.RecvAllowedFast(pieceIndex(msg.Index), c.t.numPiecesOption()) {
-				torrent.Add("allowed fasts ignored", 1)
-				break
-			}
-			c.onNeedUpdateRequests("PeerConn.mainReadLoop allowed fast")
-		case pp.Extended:
-			err = c.onReadExtendedMsg(msg.ExtendedID, msg.ExtendedPayload)
-		case pp.Hashes:
-			err = c.onReadHashes(&msg)
-		case pp.HashRequest:
-			err = c.onHashRequest(&msg)
-		case pp.HashReject:
-			err = c.onReadHashReject(&msg)
-		default:
-			err = fmt.Errorf("received unknown message type: %#v", msg.Type)
-		}
-		if err != nil {
-			return err
+// Writes handled chunks to storage. Called without the domain held.
+func (st *readLoopState) writeChunks() {
+	// The storage may be closed. Skip the writes; the Torrent state no longer matters.
+	if st.c.t.closed.IsSet() {
+		return
+	}
+	for i := range st.chunkWrites {
+		cw := &st.chunkWrites[i]
+		if !cw.written {
+			cw.err = cw.w.write()
+			cw.written = true
 		}
 	}
+}
+
+// Applies the results of chunk writes. Called with the domain held.
+func (st *readLoopState) finishChunkWrites() {
+	t := st.c.t
+	for _, cw := range st.chunkWrites {
+		if cw.written {
+			t.finishChunkWrite(cw.w, cw.err)
+		} else {
+			// The Torrent closed before the chunk could be written.
+			cw.w.pw.decrementPendingWrites()
+		}
+		t.chunkPool.Put(cw.piecePtr)
+	}
+	clear(st.chunkWrites)
+	st.chunkWrites = st.chunkWrites[:0]
+}
+
+// Handles decoded messages until they run out, or the read loop has to do something first: write
+// chunks to storage, or wait for the writer. Runs with the domain held, through
+// Torrent.callDomainTurn.
+func (st *readLoopState) turn() {
+	c := st.c
+	t := c.t
+	st.finishChunkWrites()
+	for st.next < len(st.msgs) {
+		if t.closed.IsSet() || c.closed.IsSet() {
+			break
+		}
+		msg := &st.msgs[st.next]
+		// Keep batching chunk writes only while the next message is a Piece. Anything else must
+		// see the batch's effects first.
+		if len(st.chunkWrites) != 0 &&
+			(len(st.chunkWrites) >= maxChunkWriteBatch || msg.Keepalive || msg.Type != pp.Piece) {
+			return
+		}
+		// Replies to the peer are buffered from here. Let the read loop wait for the writer.
+		if wait, _ := c.messageWriter.readLoopShouldWait(); wait {
+			return
+		}
+		if needsExclusive(msg) {
+			st.exclusivePending = true
+			return
+		}
+		if !st.handleNext() {
+			return
+		}
+	}
+	if t.closed.IsSet() || c.closed.IsSet() {
+		st.done = true
+		return
+	}
+	if st.decodeErr != nil {
+		st.done = true
+		st.err = st.decodeErr
+	}
+}
+
+// Handles a message from the peer. Called with the domain held, or in exclusive mode for messages
+// that needsExclusive reports. Chunks to be written to storage are added to st.
+func (c *PeerConn) handleMessage(msg *pp.Message, st *readLoopState) (err error) {
+	t := c.t
+	c.lastMessageReceived = time.Now()
+	if msg.Keepalive {
+		receivedKeepalives.Add(1)
+		return nil
+	}
+	messageTypesReceived.Add(msg.Type.String(), 1)
+	if msg.Type.FastExtension() && !c.fastEnabled() {
+		runSafeExtraneous(func() { torrent.Add("fast messages received when extension is disabled", 1) })
+		return fmt.Errorf("received fast extension message (type=%v) but extension is disabled", msg.Type)
+	}
+	switch msg.Type {
+	case pp.Choke:
+		changed, dropped := c.wireState.RecvChoke()
+		if !changed {
+			break
+		}
+		// With the fast extension, wireState keeps our requests outstanding: we wait for the
+		// peer to either reject or satisfy them. Additionally, some peers may unchoke us and
+		// resume where they left off, we don't want to have piled on to those chunks in the
+		// meanwhile. I think a peer's ability to abuse this should be limited: they could let
+		// us request a lot of stuff, then choke us and never reject, but they're only a single
+		// peer, our chunk balancing should smooth over this abuse.
+		c.onDroppedRequests(dropped, "choked by non-fast PeerConn")
+		c.updateExpectingChunks()
+	case pp.Unchoke:
+		if !c.wireState.RecvUnchoke() {
+			// Some clients do this for some reason. Transmission doesn't error on this, so we
+			// won't for consistency.
+			c.logProtocolBehaviour(log.Debug, "received unchoke when already unchoked")
+			break
+		}
+		preservedCount := 0
+		c.requestIndexes().Requests.Iterate(func(x RequestIndex) bool {
+			if !c.wireState.PeerAllowedFast().Contains(c.t.pieceIndexOfRequestIndex(x)) {
+				preservedCount++
+			}
+			return true
+		})
+		if preservedCount != 0 {
+			// TODO: Yes this is a debug log but I'm not happy with the state of the logging lib
+			// right now.
+			c.protocolLogger.Levelf(log.Debug,
+				"%v requests were preserved while being choked (fast=%v)",
+				preservedCount,
+				c.fastEnabled())
+
+			torrent.Add("requestsPreservedThroughChoking", int64(preservedCount))
+		}
+		if !c.t._pendingPieces.IsEmpty() {
+			c.onNeedUpdateRequests("unchoked")
+		}
+		c.updateExpectingChunks()
+	case pp.Interested:
+		c.wireState.RecvInterested(true)
+		c.tickleWriter()
+	case pp.NotInterested:
+		c.wireState.RecvInterested(false)
+		// We don't clear their requests since it isn't clear in the spec.
+		// We'll probably choke them for this, which will clear them if
+		// appropriate, and is clearly specified.
+	case pp.Have:
+		err = c.peerSentHave(pieceIndex(msg.Index))
+	case pp.Bitfield:
+		err = c.peerSentBitfield(msg.Bitfield)
+	case pp.Request:
+		r := newRequestFromMessage(msg)
+		err = c.onReadRequest(r, true)
+		if err != nil {
+			err = fmt.Errorf("on reading request %v: %w", r, err)
+		}
+	case pp.Piece:
+		c.doChunkReadStats(int64(len(msg.Piece)))
+		var w *pendingChunkWrite
+		w, err = c.receiveChunkPrologue(msg)
+		if w != nil {
+			// The batch owns the buffer until the chunk is written.
+			st.chunkWrites = append(st.chunkWrites, bufferedChunkWrite{w: w, piecePtr: msg.PiecePtr})
+		} else {
+			t.chunkPool.Put(msg.PiecePtr)
+		}
+		msg.Piece = nil
+		if err != nil {
+			err = fmt.Errorf("receiving chunk: %w", err)
+		}
+	case pp.Cancel:
+		req := newRequestFromMessage(msg)
+		c.onPeerSentCancel(req)
+	case pp.Port:
+		c.onPeerSentPort(msg.Port)
+	case pp.Suggest:
+		torrent.Add("suggests received", 1)
+		log.Fmsg("peer suggested piece %d", msg.Index).AddValues(c, msg.Index).LogLevel(log.Debug, c.t.logger)
+		c.onNeedUpdateRequests("suggested")
+	case pp.HaveAll:
+		err = c.onPeerSentHaveAll()
+	case pp.HaveNone:
+		err = c.peerSentHaveNone()
+	case pp.Reject:
+		req := newRequestFromMessage(msg)
+		if !c.remoteRejectedRequest(req) {
+			err = fmt.Errorf("received invalid reject for request %v", req)
+			c.protocolLogger.Levelf(log.Debug, "%v", err)
+		}
+	case pp.AllowedFast:
+		torrent.Add("allowed fasts received", 1)
+		log.Fmsg("peer allowed fast: %d", msg.Index).AddValues(c).LogLevel(log.Debug, c.t.logger)
+		// Record the allowed-fast piece so requesting.go and shouldRequestWithoutBias
+		// can serve requests for it while we are choked.
+		if !c.wireState.RecvAllowedFast(pieceIndex(msg.Index), c.t.numPiecesOption()) {
+			torrent.Add("allowed fasts ignored", 1)
+			break
+		}
+		c.onNeedUpdateRequests("PeerConn.mainReadLoop allowed fast")
+	case pp.Extended:
+		err = c.onReadExtendedMsg(msg.ExtendedID, msg.ExtendedPayload)
+	case pp.Hashes:
+		err = c.onReadHashes(msg)
+	case pp.HashRequest:
+		err = c.onHashRequest(msg)
+	case pp.HashReject:
+		err = c.onReadHashReject(msg)
+	default:
+		err = fmt.Errorf("received unknown message type: %#v", msg.Type)
+	}
+	return err
 }
 
 func (c *PeerConn) onReadExtendedMsg(id pp.ExtensionNumber, payload []byte) (err error) {
@@ -1297,7 +1513,8 @@ another:
 			return false
 		}
 		for r := range c.readyPeerRequests {
-			res := c.t.cl.config.UploadRateLimiter.ReserveN(time.Now(), int(r.Length))
+			now := time.Now()
+			res := c.t.cl.config.UploadRateLimiter.ReserveN(now, int(r.Length))
 			if !res.OK() {
 				panic(fmt.Sprintf("upload rate limiter burst size < %d", r.Length))
 			}
@@ -1307,6 +1524,19 @@ another:
 				c.setRetryUploadTimer(delay)
 				// Hard to say what to return here.
 				return true
+			}
+			// And the torrent's own upload limiter.
+			if tl := limiting(c.t.rateLimiters.up.Load()); tl != nil {
+				tres := tl.ReserveN(now, int(r.Length))
+				if !tres.OK() {
+					panic(fmt.Sprintf("torrent upload rate limiter burst size < %d", r.Length))
+				}
+				if d := tres.Delay(); d > 0 {
+					tres.Cancel()
+					res.Cancel()
+					c.setRetryUploadTimer(d)
+					return true
+				}
 			}
 			more := c.sendChunk(r, msg)
 			if !more {
@@ -1331,7 +1561,7 @@ func (cn *PeerConn) providedBadData() {
 		cn.drop()
 		return
 	}
-	cn.t.cl.banPeerIP(ip)
+	cn.t.deferExclusive(func() { cn.t.cl.banPeerIP(ip) })
 }
 
 // This is called when something has changed that should wake the writer, such as putting stuff into
@@ -1363,7 +1593,8 @@ func (c *PeerConn) sendChunk(r Request, msg func(pp.Message) bool) (more bool) {
 func (c *PeerConn) setTorrent(t *Torrent) {
 	panicif.NotNil(c.t)
 	c.t = t
-	c.initClosedCtx()
+	c.limitedBy.Store(t)
+	c.initClosedCtx(c.t.closedCtx)
 	c.setPeerLoggers(t.logger, t.slogger())
 	c.reconcileHandshakeStats()
 }
@@ -1675,10 +1906,6 @@ func (pc *PeerConn) onHashRequest(msg *pp.Message) error {
 	return nil
 }
 
-func (me *PeerConn) peerPtr() *Peer {
-	return &me.Peer
-}
-
 // The actual value to use as the maximum outbound requests.
 func (cn *PeerConn) nominalMaxRequests() maxRequests {
 	config := cn.cl.config.RequestPipeline.normalized()
@@ -1695,13 +1922,19 @@ func (cn *PeerConn) nominalMaxRequests() maxRequests {
 // Set the Peer loggers. This is given Client loggers, and later Torrent loggers when the Torrent is
 // set.
 func (me *PeerConn) setPeerLoggers(a log.Logger, s *slog.Logger) {
-	me.Peer.logger = a.WithDefaultLevel(log.Warning).WithContextText(fmt.Sprintf("%T %p", me, me))
-	me.Peer.slogger = s.With(fmt.Sprintf("%T", me), fmt.Sprintf("%p", me))
+	me.logger = a.WithDefaultLevel(log.Warning).WithContextText(fmt.Sprintf("%T %p", me, me))
+	me.slogger = s.With(fmt.Sprintf("%T", me), fmt.Sprintf("%p", me))
 	me.protocolLogger = me.logger.WithNames(protocolLoggingName)
 }
 
 // Methods moved from peer.go (in their original order):
 
+func (cn *PeerConn) updateExpectingChunks() {
+	cn.setExpectingChunks(cn.expectingChunks())
+}
+
+// Whether we're expecting to receive chunks because we have outstanding requests. Used for example
+// to calculate download rate.
 func (cn *PeerConn) expectingChunks() bool {
 	if cn.wireState.NumRequests() == 0 {
 		return false
@@ -1781,7 +2014,7 @@ func (cn *PeerConn) iterContiguousPieceRequests(f func(piece pieceIndex, count i
 	next(g.None[pieceIndex]())
 }
 
-func (cn *PeerConn) peerImplWriteStatus(w io.Writer) {
+func (cn *PeerConn) writeConnStatus(w io.Writer) {
 	prio, err := cn.peerPriority()
 	prioStr := fmt.Sprintf("%08x", prio)
 	if err != nil {
@@ -1833,7 +2066,7 @@ func (cn *PeerConn) shouldRequest(r RequestIndex) error {
 	if !cn.peerHasPiece(pi) {
 		return errors.New("requesting piece peer doesn't have")
 	}
-	if !cn.t.peerIsActive(cn.peerPtr()) {
+	if !cn.t.peerIsActive(cn) {
 		panic("requesting but not in active conns")
 	}
 	if cn.closed.IsSet() {
@@ -1897,7 +2130,7 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 	cn.requestIndexes().Requests.Add(r)
 	cn.updateExpectingChunks()
 	for _, f := range cn.callbacks.SentRequest {
-		f(PeerRequestEvent{cn.peerPtr(), ppReq})
+		f(PeerRequestEvent{cn, ppReq})
 	}
 	more = cn._request(ppReq)
 	cn.armRequestStallTimerLocked()
@@ -1953,7 +2186,7 @@ func (c *PeerConn) remoteRejectedRequest(req Request) bool {
 // Effects of an outstanding request being removed from wireState, other than by a cancel ack.
 func (c *PeerConn) onDeletedRequest(r RequestIndex) {
 	for _, f := range c.callbacks.DeletedRequest {
-		f(PeerRequestEvent{c.peerPtr(), c.t.requestIndexToRequest(r)})
+		f(PeerRequestEvent{c, c.t.requestIndexToRequest(r)})
 	}
 	c.updateExpectingChunks()
 	c.t.removeRequestHolder(r, c)
@@ -1996,11 +2229,7 @@ func (c *PeerConn) onDroppedRequests(dropped []Request, reason updateRequestReas
 		c.onDeletedRequest(r)
 	}
 	c.assertNoRequests()
-	c.t.iterPeers(func(p *Peer) {
-		if p.isLowOnRequests() {
-			p.onNeedUpdateRequests(reason)
-		}
-	})
+	c.t.updateRequestsOfConnsLowOnRequests(reason)
 }
 
 // The connection is closed. Our requests are undone in the Torrent so other peers can take them,
@@ -2021,11 +2250,7 @@ func (c *PeerConn) onWireClosed(reason updateRequestReason) {
 	reqs.Cancelled.Clear()
 	c.wireState = nil
 	if droppedAny {
-		c.t.iterPeers(func(p *Peer) {
-			if p.isLowOnRequests() {
-				p.onNeedUpdateRequests(reason)
-			}
-		})
+		c.t.updateRequestsOfConnsLowOnRequests(reason)
 	}
 }
 
@@ -2049,6 +2274,46 @@ func (p *PeerConn) isLowOnRequests() bool {
 	return p.wireState.LowOnRequests()
 }
 
+// Checks a received chunk against what we asked this peer for, and takes it for the Torrent.
+// Returns nil if the chunk doesn't need writing. Called with the Client lock held. Every non-nil
+// result must be passed to Torrent.finishChunkWrite after its write.
+func (c *PeerConn) receiveChunkPrologue(msg *pp.Message) (_ *pendingChunkWrite, err error) {
+	ppReq, req, err := c.t.validateReceivedChunk(msg)
+	if err != nil {
+		return
+	}
+	intended, err := c.checkReceivedChunk(req, msg, ppReq)
+	if err != nil {
+		c.recordBlockForSmartBan(req, msg.Piece)
+		return
+	}
+	w := c.t.acceptChunk(c, msg, intended)
+	if w == nil {
+		c.recordBlockForSmartBan(req, msg.Piece)
+		return nil, nil
+	}
+	data := msg.Piece
+	w.recordBlockForSmartBan = sync.OnceFunc(func() {
+		c.recordBlockForSmartBan(req, data)
+	})
+	return w, nil
+}
+
+// Handle a received chunk. Called with the PeerConn's locker held, which is released while the chunk
+// is written to storage.
+func (c *PeerConn) receiveChunk(msg *pp.Message) error {
+	w, err := c.receiveChunkPrologue(msg)
+	if err != nil || w == nil {
+		return err
+	}
+	c.locker().Unlock()
+	writeErr := w.write()
+	c.locker().Lock()
+	c.t.finishChunkWrite(w, writeErr)
+	return nil
+}
+
+// Bookkeeping for a chunk being received from the requests we have outstanding.
 func (c *PeerConn) checkReceivedChunk(req RequestIndex, msg *pp.Message, ppReq Request) (intended bool, err error) {
 	if c.wireState.PeerChoking() {
 		ChunksReceived.Add("while choked", 1)
@@ -2068,7 +2333,7 @@ func (c *PeerConn) checkReceivedChunk(req RequestIndex, msg *pp.Message, ppReq R
 	{
 		if c.wireState.RequestOutstanding(ppReq) {
 			for _, f := range c.callbacks.ReceivedRequested {
-				f(PeerMessageEvent{c.peerPtr(), msg})
+				f(PeerMessageEvent{c, msg})
 			}
 		}
 		// Request has been satisfied.
@@ -2113,16 +2378,18 @@ func (c *PeerConn) reconcileHandshakeStats() {
 	c.reconciledHandshakeStats = true
 }
 
-// Maximum consecutive messages decoded under the client lock before it is released.
-var maxLockedDecodes = 64
+// Maximum messages a read loop decodes before handing them to a turn.
+var maxReadLoopBatch = 64
 
-// Maximum received chunks written to storage per release of the client lock.
+// Maximum received chunks written to storage between turns.
 var maxChunkWriteBatch = 16
 
 type bufferedChunkWrite struct {
 	w        *pendingChunkWrite
 	piecePtr *[]byte
-	err      error
+	// The write was attempted, and err is its result.
+	written bool
+	err     error
 }
 
 // Reports whether a whole length-prefixed message is already in the buffer, so decoding it can't
@@ -2134,19 +2401,4 @@ func fullMessageBuffered(r *bufio.Reader) bool {
 	b, _ := r.Peek(4)
 	// Compare as uint64: on 32-bit platforms int(length) can be negative.
 	return uint64(r.Buffered()) >= 4+uint64(binary.BigEndian.Uint32(b))
-}
-
-// Reports whether the next message is a Piece that's wholly in the buffer.
-func bufferedMessageIsPiece(r *bufio.Reader) bool {
-	if !fullMessageBuffered(r) {
-		return false
-	}
-	b, _ := r.Peek(4)
-	if binary.BigEndian.Uint32(b) == 0 {
-		// Keepalive.
-		return false
-	}
-	// The whole message is buffered, so this can't block.
-	b, _ = r.Peek(5)
-	return pp.MessageType(b[4]) == pp.Piece
 }

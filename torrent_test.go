@@ -153,7 +153,7 @@ func TestPieceHashFailed(t *testing.T) {
 	tt.cl.lock()
 	qt.Assert(t, qt.IsNil(tt.setInfoBytesLocked(mi.InfoBytes, nil)))
 	tt.cl.unlock()
-	tt.cl.lock()
+	tt.lockDomain()
 	tt.dirtyChunks.AddRange(
 		uint64(tt.pieceRequestIndexBegin(1)),
 		uint64(tt.pieceRequestIndexBegin(1)+3))
@@ -161,7 +161,7 @@ func TestPieceHashFailed(t *testing.T) {
 	tt.pieceHashed(1, false, nil)
 	// Dirty chunks should be cleared so we can try again.
 	qt.Assert(t, qt.IsFalse(tt.pieceAllDirty(1)))
-	tt.cl.unlock()
+	tt.unlockDomain()
 }
 
 // Check the behaviour of Torrent.Metainfo when metadata is not completed.
@@ -231,7 +231,6 @@ func TestRelativeAvailabilityHaveNone(t *testing.T) {
 	g.MakeMapIfNil(&tt.conns)
 	pc := PeerConn{wireState: new(peerWire.NewState())}
 	pc.t = tt
-	pc.legacyPeerImpl = &pc
 	g.InitNew(&pc.callbacks)
 	tt.cl.lock()
 	tt.conns[&pc] = struct{}{}
@@ -259,7 +258,6 @@ func TestRelativeAvailabilityHaveAllHaveNoneHave(t *testing.T) {
 	qt.Assert(t, qt.IsNil(tt.SetInfoBytes(mi.InfoBytes)))
 	pc := PeerConn{wireState: new(peerWire.NewState())}
 	pc.t = tt
-	pc.legacyPeerImpl = &pc
 	g.InitNew(&pc.callbacks)
 	tt.cl.lock()
 	tt.conns[&pc] = struct{}{}

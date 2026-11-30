@@ -29,11 +29,9 @@ func TestAdaptiveRequestWindow(t *testing.T) {
 
 func TestRequestPipelineFeatureOffPreservesPeakWindow(t *testing.T) {
 	pc := &PeerConn{
-		Peer: Peer{
-			cl: &Client{config: &ClientConfig{
-				RequestPipeline: DefaultRequestPipelineConfig(),
-			}},
-		},
+		cl: &Client{config: &ClientConfig{
+			RequestPipeline: DefaultRequestPipelineConfig(),
+		}},
 	}
 	pc.PeerMaxRequests = 100
 	pc.peakRequests = 4
@@ -44,16 +42,14 @@ func TestRequestPipelineFeatureOffPreservesPeakWindow(t *testing.T) {
 
 func TestAdaptiveRequestWindowShrink(t *testing.T) {
 	pc := &PeerConn{
-		Peer: Peer{
-			cl: &Client{config: &ClientConfig{
-				RequestPipeline: RequestPipelineConfig{
-					Enabled:     true,
-					MinRequests: 2,
-					MaxRequests: 32,
-				},
-			}},
-			t: &Torrent{},
-		},
+		cl: &Client{config: &ClientConfig{
+			RequestPipeline: RequestPipelineConfig{
+				Enabled:     true,
+				MinRequests: 2,
+				MaxRequests: 32,
+			},
+		}},
+		t: &Torrent{},
 	}
 	pc.PeerMaxRequests = 100
 	pc.adaptiveRequestWindow = 20

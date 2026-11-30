@@ -60,11 +60,11 @@ func (cn *PeerConn) requestStallTimerFunc() {
 	cn.t.requestStallTimeouts++
 	cn.cancelAllRequests()
 	cn.requestProgressAt = time.Time{}
-	cn.t.iterPeers(func(p *Peer) {
+	for p := range cn.t.conns {
 		if p.isLowOnRequests() {
 			p.onNeedUpdateRequests(peerUpdateRequestsRequestStallReason)
 		}
-	})
+	}
 }
 
 func (cn *PeerConn) armRequestStallTimerLocked() {

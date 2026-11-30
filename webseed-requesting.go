@@ -58,6 +58,7 @@ type webseedRequestHeapElem struct {
 - Initiate missing requests that fit into the available limits.
 */
 func (cl *Client) updateWebseedRequests() {
+	cl.assertExclusive()
 	existingRequests := maps.Collect(cl.iterCurrentWebseedRequestsFromClient())
 	panicif.False(maps.Equal(existingRequests, maps.Collect(cl.iterCurrentWebseedRequests())))
 
@@ -442,7 +443,7 @@ func (cl *Client) iterPossibleWebseedRequests() iter.Seq2[webseedUniqueRequestKe
 						if ws.suspended() {
 							continue
 						}
-						if !ws.peer.peerHasPiece(pieceIndex) {
+						if !ws.hasPiece(pieceIndex) {
 							continue
 						}
 						// Return value from this function (RequestPieceFunc) doesn't terminate
@@ -565,6 +566,7 @@ func (cl *Client) iterCurrentWebseedRequests() iter.Seq2[webseedUniqueRequestKey
 }
 
 func (cl *Client) scheduleImmediateWebseedRequestUpdate(reason updateRequestReason) {
+	cl.assertExclusive()
 	if !cl.webseedRequestTimer.Stop() {
 		// Timer function already running, let it do its thing.
 		return
