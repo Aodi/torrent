@@ -87,6 +87,16 @@ Configuration is supplied through environment variables:
 The harness uses loopback TCP. Apply RTT or packet-loss shaping outside the test
 process so the result includes the intended network conditions.
 
+On Linux, `scripts/linux-swarm-netem.sh` applies one-way delay and loss to a
+network interface and cleans it up on exit. For example:
+
+    TORRENT_NETEM_DELAY_MS=25 TORRENT_NETEM_LOSS_PERCENT=0 \
+      bash scripts/linux-swarm-netem.sh ./torrent-swarm.test \
+      -test.run '^$' -test.bench '^BenchmarkSwarmTransfer$'
+
+Use one-way delay. On loopback, a 25 ms netem delay produces approximately a
+50 ms RTT.
+
 The synthetic profile is a quick correctness check. The `breeze-production`
 profile uses a 30-connection torrent limit, eight half-open connections, a 4 MiB
 piece size, and 50 leechers. Result JSON includes build/platform metadata,
