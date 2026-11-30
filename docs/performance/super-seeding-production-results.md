@@ -47,6 +47,26 @@ failure is specific to combining the current experimental super-seeding
 assignment with a topology where the seed has a 30-connection limit and many
 peers depend on leech-to-leech propagation.
 
+## Allocator Revision
+
+Date: 2026-11-30
+
+The allocator was revised after the full-payload failure:
+
+- each piece has at most one active seed assignment in Torrent-wide state;
+- a peer Have/Bitfield globally releases the piece assignment;
+- disconnects requeue undelivered assignments;
+- lease expiry returns stalled assignments to the pool and temporarily deprioritizes the peer;
+- interested peers are selected before uninterested peers;
+- Fast peers receive one `HaveAll` on exit, while non-Fast peers drain Have messages in bounded batches;
+- invalid non-Fast requests are rejected by choking rather than being silently ignored;
+- super seeding exits after a bounded bootstrap coverage or after the replica-seed threshold.
+
+The deterministic `128 MiB`, 50-leecher, 30-connection regression that previously
+stalled at zero bytes completed in 30.8 seconds on the local loopback benchmark.
+The focused test is gated by `TORRENT_SWARM_SUPER_SEEDING_128M=1` so normal test
+runs remain fast. The standard suite also includes a 50-peer connection-limit test.
+
 ## Decision
 
 Keep super seeding opt-in and do not include it in the recommended production
