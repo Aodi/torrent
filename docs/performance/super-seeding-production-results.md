@@ -67,6 +67,20 @@ stalled at zero bytes completed in 30.8 seconds on the local loopback benchmark.
 The focused test is gated by `TORRENT_SWARM_SUPER_SEEDING_128M=1` so normal test
 runs remain fast. The standard suite also includes a 50-peer connection-limit test.
 
+### Full Breeze 1 GiB Result
+
+A complete BreezeHub, Chihaya, one-seed, 50-Agent run with a `1 GiB` fixture
+completed all 50 downloads with matching SHA-256 hashes. The seed reported
+`super_seeding=true`. The single run took `t50=493.98s`, `t90=522.25s`, and
+`t100=523.85s`.
+
+Compared with the earlier normal-seeding full-stack run under the same
+connection and upload-choker settings, completion was about 24% slower, but
+leecher upload volume increased by about 98% and wasted bytes fell to 396.7 MiB
+from 666.5 MiB. This confirms the repaired implementation's stability and
+traffic-distribution behavior, not a throughput win. The 1 GiB measurement is a
+single local full-stack run rather than a multi-run production benchmark.
+
 ## Decision
 
 Keep super seeding opt-in and do not include it in the recommended production
