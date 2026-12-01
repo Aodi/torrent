@@ -76,8 +76,11 @@ first benchmark warm-up sample was excluded from medians:
 The enabled pipeline reduced median t100 by about 17% in this fixture. The
 sample is loopback-only and has no RTT/loss, so the next validation must repeat
 it on Linux netem before treating the result as a production throughput claim.
-New configurations default the pipeline to enabled; existing configurations
-that omit the field retain disabled behavior.
+A full-stack `128 MiB x 50` loopback comparison with the production Docker
+topology measured `t50/t90/t100 = 29.94/32.64/32.93 s` with the pipeline
+disabled and `30.06/32.65/32.98 s` with it enabled. Because the full-stack run
+did not reproduce the in-process gain, the pipeline remains disabled by default
+and enabled only for latency/loss experiments.
 
 ## Full Payload Diagnostic
 
