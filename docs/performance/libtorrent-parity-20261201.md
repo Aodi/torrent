@@ -1,0 +1,133 @@
+# 二次分发效率：2026-12-01 修订
+
+## 结论边界
+
+本轮先修测量，再修有回归用例支持的问题。不修改 BreezeAgent 生产默认配置，不推送远端。历史 1 GiB×50 记录保留，但其发现、拓扑和统计窗口不同，不能把 587.86s / 489.51s 当纯库差距或差距上界。历史全栈单轮也不能排除 pipeline 在其他链路的收益。
+
+参考实际使用 devbox libtorrent binding 2.0.8.0；代码对照阅读 `D:\project\libtorrent` 的 RC_2_1，不将二者混称同一实测版本。
+
+## 已改进的测试
+
+- 统一独立进程编排器在 `benchmark/swarm-reference`，Go peer 在 `benchmark/swarm-peer`。两臂共同 v1 fixture/屏障/候选图/限速/磁盘类型/完成后中继与结束信号。
+- 归档实际二进制摘要、Go build info、binding 版本、runner 摘要、角色配置、逐 peer 终态与每秒 piece/partial/上传/邻居采样。失败进入分母，失败不报告有效 t100；共同结束后才进行外部 SHA。
+- 分开下载期与完成后上传。leecher 原始上传占比不等于有效 relay 来源占比；每秒 bitfield 的首/二副本间隔不等于首个中继块时间。
+- 聚合传播检查点统一按 **已校验 piece 字节** 计算，不能直接混用 Go BytesCompleted 与 libtorrent total_done 的 partial 语义。
+- 私有 namespace 包级 netem 校准约 50.1ms RTT，不影响 devbox 其他服务。host loopback、netem 和 Docker 全栈是不同场景，不混比。
+- Swarm Lab 的 reset 保留历史归档；每次成功/失败均有独立目录和预期 peer 分母，实际镜像身份必须匹配 build 清单。
+
+## 代码复核
+
+### 先修候选截断丢失分片偏好
+
+`getDesiredRequestState` 使用有界候选集来降低每块处理成本，但上游树在 availability 相同时按 piece 编号扫描；每 torrent 的 `pieceRequestOrder` 随机偏好直到 heap 阶段才应用。初始 seed 拥有全部 piece，此时候选集可能只留下相同的前两个 piece，后续随机排序无法恢复已经丢弃的选择。
+
+回归用例将偏好固定为倒序：旧代码仍选择 piece 0，而预期候选为 6/7，已实际复现失败。修复在候选树的 priority、partial、availability 之后加入稳定偏好，继续保留有界扫描；readahead 保持按编号顺序。补充 urgency/partial/rarity 优先级和 readahead 回归。
+
+这与 libtorrent `request_blocks.cpp` / `piece_picker.cpp` 先按 piece 选择再填请求的思路一致，不是新增 super seeding。其收益须由统一对照测量，不能从单测推出。
+
+### 已有优化的剩余差异
+
+1. **逐请求 deadline**：目前按每个 holder 的 issue time 取消全部过期请求；libtorrent `peer_connection.cpp::snub_peer` 缩为一个请求窗口，并依据 piece 是否仍有自由块谨慎释放请求，且 tick 检查下载 quota。现实现仍缺本地下行限速与长 choke 后恢复的针对性故障验证；不能称完全对齐。优先补故障用例后再改策略。
+2. **速率/ETA**：已有短窗估计、swarm fallback 与 opt-in pipeline；还缺 ETA 对实际交付误差、长 idle、异构限速和持续局部丢包的证据。逐块重新扫描 outstanding requests、steal 时重复计算 swarm 平均，需 profile 后决定是否缓存。
+3. **role-aware choker**：已补 seed/leecher 映射和新人 optimistic 资格回归。下载贡献排序仍没有 piece utility，也没有 libtorrent 完整的速率/槽位自适应。实际邻居少于槽位时，改排名未必改变调度。
+4. **整片与 partial cap**：现有全局 partial 优先排序不等于 fast-peer whole-piece affinity，也不等于 partial 上限。并且 `internal/request-strategy/order.go::pieceOrderLess` 在候选阶段考虑 Partial，`requesting.go::desiredPeerRequests.lessByValue` 的最终 heap 却没有 Partial 比较，最终还会按 availability/偏好重排；不能把候选树的 partial 优先误称为最终请求一定优先完成 partial。这是下一步需用“同窗内 partial 与新 piece 竞争”用例钉住的策略差异，尚不能据此认定当前性能根因。硬 cap 不能堵住唯一可用 peer 或高优先级流式请求。
+5. **Endgame / Super Seeding**：保留 opt-in。健康大 swarm 无 timeout 不能否定恢复修复；大种尾段、扣住慢块、少量 seed 的条件尚需专门实验。减原始上传量不是完成更快的充分条件。
+
+### 请求生命周期的修复与失败候选
+
+- **watchdog 暂停后不能恢复**：`releasedTimer.Stop()` 会永久释放回调，而空队列是暂时状态。旧 stall 路径在空队列调用 Stop，后续 Reset 不再生效。新增 Pause 保留回调，连接关闭仍用 Stop；定时器回归及实际 TCP“已正常传块、随后扣住一个请求”用例覆盖。将实现换回 Stop 时，实际用例 5 秒内 timeout=0，修复后能超时取消并从健康 peer 完成。这是可靠性修复，不以健康 swarm 的 t100 为去留依据。
+- **自适应窗口的连续补请求候选已撤回**：旧 `isLowOnRequests` 要等 outstanding 全部归零，窗口算大了也可能被一个慢块卡住。曾实现仅 pipeline on 且未 snub 时低于半窗补齐，实际 TCP 用例证明其余块可在扣住一块时继续传完。但五组 A/B 全部 t100 更慢，所以不保留这版行为与其 watermark 专用断言，真实扣块恢复测试仍覆盖 legacy/pipeline 两种模式。半窗并非 libtorrent 相同常数的对齐，不能因为局部故障恢复表现更好就绕过健康 swarm 的负向证据。
+
+libtorrent 的 `src/request_blocks.cpp:75` 按 desired queue 减去 download/request queue 后补缺额；`:97` 按速率与 whole-piece threshold 选择连续块。`src/piece_picker.cpp:1974` 的 partial 限制实际是按 peer 数和约 32 MiB 块预算触发优先完成 partial，并关闭 whole-piece 偏好，**不是禁止开启新 piece 的硬上限**。后续应对齐这个自适应取舍，不照搬旧计划中“永远不超过 cap”的承诺。
+
+## 验证记录
+
+### 同口径独立进程基线
+
+原始尝试：devbox `$HOME/breeze-benchmark/results/parity-20261201-{left,right}-{01..05}`，`parity-20261201-series.json` 保留交替执行顺序。left 为 Go 原库基线 `2d285a94` 加测试 harness（`d6f04e6e`，不含本轮三个请求修复），right 为 libtorrent binding 2.0.8.0。Go 实际二进制 SHA-256 为 `401ab27beb9b755150e1314639a3f7fd35ff4fc7fb457d0b33074e754663a549`；各归档保留原始 build info。
+
+共同场景 ID：`04f96941ae2c8f520c86838be4cbf1168fff73e25100568545293f4b21ac33be`。128 MiB、4 MiB piece、1 seed + 50 leecher、环形 fanout 3、两秒重注入、30 连接/16 槽、seed 上传 12,500,000 B/s、leecher 上传 2,500,000 B/s、下载不限速、host loopback 无整形、完成后留在 swarm 中继。两臂启动前 seed 都实际校验；传输截止后 50 份文件全部 SHA-256 核对。
+
+| 五轮中位数 | Go 基线 | libtorrent 2.0.8 |
+| --- | ---: | ---: |
+| 成功 / 预期 | 250 / 250 | 250 / 250 |
+| p25 / p50 / p75（秒） | 104.88 / 113.50 / 119.66 | 74.49 / 77.85 / 82.35 |
+| t90 / t100（秒） | 122.83 / 125.66 | 83.41 / 84.23 |
+| 单轮完成时间 std（秒）/ Gini | 5.27 / 0.0271 | 4.44 / 0.0339 |
+| leecher 原始上传占比 | 76.61% | 85.56% |
+| swarm upload ratio | 1.00016 | 1.01270 |
+
+这里每一列是各轮对应指标的中位数，不是把 250 个完成时刻混为一轮。逐组 right/left 比例的中位数：p50=0.67012、t90=0.67905、t100=0.66979，即参考库的配对 t100 低约 33.02%。Go 的五轮 t100 为 116.80、118.79、135.15、125.66、125.76 秒；参考库为 85.00、87.39、82.41、82.76、84.23 秒。差距不能归因于单一算法。
+
+Go 采用 round-robin、1 秒轮转、2 optimistic、4-piece quota；参考库保留其实际默认内部策略。Go 每进程 `GOMAXPROCS=1`，libtorrent 保留其线程池，不能声称线程数完全相同。两者内部 choker/request/缓冲与 token bucket 不强制相同，这些是被测实现的一部分，不能声称所有算法参数已归一。原始字节统计和上传窗口已统一，但不等于精准的 useful relay 来源归因。当前 payload 为确定性重复模式的合成文件，不代表生产内容分布或缓存行为；大种验收应改用分片内容互异的 fixture，再生成新的场景 ID。
+
+### 单轮探索，不用于默认值决策
+
+- `go-baseline-01` / `lt-baseline-01` 为五组基线前的流程探索，t100 分别 126.93 / 81.42 秒。
+- `go-pipeline-01` 使用旧 refill / 旧 watchdog，t100 122.55 秒，不拿它冒充新修复的对照。
+- `diversity-diagnostic`（`2f49d034`）t100 125.14 秒：候选偏好错误已修复，但单轮未观察到整体完成加速，不能声称分片多样性优化已取得性能收益。
+- `refill-diagnostic`（`3d874ffc`，pipeline on）t100 114.15 秒、50/50 正确。没有同时期单变量对照，故只用于决定继续配对测试，不能与旧五轮中位数直接相减当作收益。
+
+另有 `smoke-go`、`smoke-lt` 的 8 MiB×3 全完成，以及 `intentional-timeout` 的 0/3 / t100=null；Swarm Lab 启动失败归档含 3/3 失败并经 reset 后保留。这些是流程/失败处理回归，不是速度样本。
+
+### 单变量连续补请求 A/B
+
+执行目录前缀 `refill-20261201`，left=`21b9d67f`，right=`3d874ffc`。两臂均包含分片偏好与 watchdog 修复、均 pipeline on，只改变低水位补请求。仍是上面的无整形共同 fixture；双方 250/250 文件正确。
+
+| 五组中位数 | 对照：空队列才补 | 候选：半窗低水位补 |
+| --- | ---: | ---: |
+| p25 / p50 / p75（秒） | 82.58 / 91.12 / 96.34 | 87.14 / 92.76 / 103.69 |
+| t90 / t100（秒） | 101.64 / 103.98 | 111.09 / 120.94 |
+| 单轮 std（秒）/ Gini | 9.98 / 0.0616 | 11.41 / 0.0684 |
+
+逐组 t100（对照 → 候选）：113.68→122.26、103.18→119.20、105.30→120.94、103.98→110.69、100.95→123.09 秒。配对比例中位数：p50 **+3.04%**、t90 **+5.93%**、t100 **+14.85%**。这是稳定负向信号，撤回该候选，不进入 512 MiB 放大，更不修改生产默认值。两列 t100 中位数的比例与配对比例不是同一个统计量，不混用。
+
+这也说明诊断轮 114.15 秒不能拿来与老基线 125.66 秒直接相减宣称优化。新对照包含多个请求修复且 pipeline on，旧基线为 pipeline off；它们不是单变量关系。失败候选保留在历史提交 `3d874ffc` 和全部原始样本中，后续若重做连续填充，必须单独限制 stealing/调度开销并重新通过同口径门禁。
+
+### 50 ms RTT 链路诊断
+
+`rtt-parity-20261201-{left,right}-01` 是一组、不是五组验收。left 为 `21b9d67f` / pipeline on，right 为 libtorrent 2.0.8；CLI 的 pipeline 参数只作用于 Go，不表示参考库启用了 Go 实验策略。场景使用私有 network namespace、lo MTU=1500、每方向 netem delay 25 ms、配置 loss=0。ping 实测 RTT 约 50.1 ms；最终 qdisc 分别记录约 7093/7115 MB、540/501 万包、drops=0，确认本次 payload 确实经过整形，不只是 ping 校准。
+
+双方 50/50 SHA 正确。p25/p50/p75：Go **83.27/87.08/98.80 秒**，参考库 **79.16/80.37/82.26 秒**；t90/t100 为 **105.31/108.68** 对 **84.58/86.73 秒**。参考库单次 t100 低约 20.19%，但这不等于五组统计结论。原始 leecher 上传占比 80.10% 对 85.48%，upload ratio 1.00162 对 1.00867。没有运行 1% loss，不写成“RTT/丢包门禁已通过”；此处不是 Docker bridge 整形。
+
+另一次同名启动被归档目录防覆盖检查拒绝，未产生第二份 payload；这不是一个 swarm 超时样本。已补上 series 在启动第一臂前原子创建 ledger，防止并发同名启动覆盖活动系列摘要。
+
+### 传播证据与下一项优先级
+
+以下为五轮各自达到全体已校验 piece 字节进度的时间，再取中位数；这是聚合下载进度，不是“10% 的人完成”。每秒采样约 1 秒分辨率。
+
+| 全体已校验进度 | 旧 Go 基线 | libtorrent 基线 | 当前修复组合 / pipeline on 对照 | 已撤回 refill 候选 |
+| --- | ---: | ---: | ---: | ---: |
+| 10% | 43 s | 23 s | 44 s | 46 s |
+| 25% | 74 s | 33 s | 62 s | 66 s |
+| 50% | 93 s | 50 s | 78 s | 83 s |
+| 75% | 107 s | 66 s | 90 s | 96 s |
+| 90% | 117 s | 75 s | 99 s | 108 s |
+
+旧 Go 在 10% 检查点的完整 unique piece 中位数 16/32，参考库 18/32；当前组合为 32/32，但同期原始 leecher 上传占比仍仅约 37.5%，参考库约 74.8%。这说明“早些覆盖全部 piece”不等于“多数 leecher 很早就形成有用上传能力”，也不能因为第一份完整 torrent 出现就认为分发问题解决。
+
+旧 Go 在 50% 时 partial 总数中位数 274，参考库 215；当前组合为 323。Go 与参考库的 partial API 状态边界不完全相同，这些计数是线索，不是逐字节等价证据。half-window 候选在 25% 时 partial 为 298，对照 257，后段又偏慢；这支持优先检查片内完成与有效中继，但不能据此直接断言碎片化、stealing 或 choker 哪一个是根因。
+
+host active CPU 五轮中位数约 Go 29.6%、参考库 26.3%；iowait 约 0.85% / 2.26%。这些主机均值不能排除单核、锁、hash 或单个 peer 的等待。原始每进程 `/proc` 样本保留，尚无 disk-read-wait / writer-duration 的直接插桩，不以低主机均值声称已排除 I/O。
+
+因此下一项只验证一个假设：**在不伤害流式优先级、稀有来源和吞吐的前提下，更快形成可服务完整 piece**。先写最终 heap 的 partial/新 piece 竞争回归，再设计 opt-in 的 whole-piece affinity 与 torrent 级 partial 软预算；同时记录实际有用上传邻居与空槽原因。不得把固定 partial 硬上限和整片下载同时开启后再猜是哪一个起作用。
+
+### 正确性验证
+
+Windows：撤回候选后的 `go test -p=1 -count=1 -timeout=180s . ./internal/request-strategy` 通过（root 约 39 秒）；Python 结果契约 10 例通过，覆盖启动失败、缺失/重复 ID、无效百分位、混场景拒比、压缩观察记录、启动即保留系列 ledger 和旧格式拒绝猜测 cutoff。Linux：撤回后的请求 deadline/pipeline、候选排序、timer 与角色 choker focused `go test -race` 通过。首次 race 报告是新增测试误用 Client 读锁读取 torrent 域计数，已改为互斥锁后重跑通过，不隐去首次失败。
+
+每轮下载目录自动删除，完整原始 peer 配置、日志、周期样本收纳为 `observations.tar.gz`；小型 JSON 和结论文档便于定位尝试，不把上千个采样小文件提交到仓库。
+
+### 归档与环境整理
+
+仓库汇总为 `docs/performance/libtorrent-parity-20261201.json`，收录 30 个独立进程尝试的 manifest、结果、传播检查点及三个系列 ledger；不合并成单一胜负数字。另有 Swarm Lab 故意启动失败回归保留在 devbox `results/swarm-lab-failure-test`。`benchmark/swarm-reference/summarize.py` 可从原始归档重建，不手写数值汇总。
+
+devbox 统一入口为 `$HOME/breeze-benchmark`：`scripts/` 保留库机制脚本和 `swarm-lab/` 完整编排，`results/` 保留 JSON、fixture 元数据和压缩原始记录，`runtime/` 为空。旧 LT smoke 的结果、旧 choker/pipeline 日志集中归档；本轮临时源码、peer 二进制、传输 tar 和旧试验 payload 清理。已有 Swarm Lab toolchain/cache 保留用于复用，不删除其他服务或 Docker 镜像。未改 Agent 依赖与生产默认，所有提交仅在本地。
+
+## 后续顺序
+
+1. 本轮 refill 对照与一次 RTT 诊断已经完成；下一项从最终 heap 的 partial/新 piece 竞争回归开始，结合传播检查点验证策略，不从单轮 t100 选默认值。
+2. 若仍有明显“收到很多字节但迟迟没有完整可服务 piece”，下一项是 opt-in 的速率感知 whole-piece affinity + torrent 级 partial 字节/连接软预算。先保留流式优先级、唯一可用来源和空窗回退；用同配置消融验证，不同时调连接/槽位。
+3. 用 512 MiB×50 三组检查随数据量放大的效果，再以 1 GiB×50 至少三组做里程碑；使用内容互异的 piece，先确认双方流量守恒和 SHA，再谈 parity。
+4. 补齐精确来源中继与 slot/request 空闲原因、RTT/loss/异构与 churn；产品路径要补任务/发现/finalize 事件和真实容器带宽整形。目前仍不宣称生产 parity。
+5. Endgame / Super Seeding 单列实验，继续 opt-in，不抢占完整 piece 扩散与稳定互传路径的优化优先级。

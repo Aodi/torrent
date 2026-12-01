@@ -8,6 +8,8 @@
 
 在 devbox 的专用目录构建；工具链示例为本机已有缓存：
 
+`$LAB/src` 是指定本地 Git 提交导出的临时快照，不是第二个开发仓库；每轮开始重新同步、结束后删除。推送不是准备快照的前提。例如在本地 Git Bash 的 torrent 仓库执行 `git archive <提交> | ssh devbox 'mkdir -p "$HOME/breeze-benchmark/src" && tar -x -C "$HOME/breeze-benchmark/src"'`。必须先确认 src 为空，不往旧快照叠加；结果归档位于 src 之外。
+
 ```bash
 LAB="$HOME/breeze-benchmark"
 GO=/tmp/breeze-swarm-lab/toolchain/go/bin/go
@@ -20,6 +22,7 @@ python3 benchmark/swarm-reference/compare.py "$LAB/results/go-01" "$LAB/results/
 python3 benchmark/swarm-reference/series.py --name parity --pairs 5 -- \
   --go-peer "$LAB/swarm-peer" --go "$GO"
 python3 benchmark/swarm-reference/analyze.py "$LAB/results/go-01" "$LAB/results/lt-01"
+python3 benchmark/swarm-reference/summarize.py "$LAB/results" "$LAB/results/summary.json"
 ```
 
 默认：128 MiB、4 MiB pieces、1 seed + 50 leecher、各 30 连接/16 槽、seed 上传 12,500,000 B/s、leecher 上传 2,500,000 B/s、下载不限速、240 秒超时。`--pipeline`、`--mode role-aware` 是 Go 消融；不修改产品默认配置。相同候选图不保证相同实际建连，实际 neighbors 随样本留档。两库 choker/缓冲/rate limiter 的内部策略不同，保留为被比较实现；这不是已对齐全部内部算法的实验。
@@ -39,6 +42,10 @@ SWARM_DELAY_MS=25 SWARM_LOSS_PCT=0 bash benchmark/swarm-reference/linux-netns.sh
 
 `p25/p50/p75/t90/t100` 使用所有预期 leecher 的完成时刻，nearest-rank；失败时不取成功子集的 t100。报告总体 std/Gini。完成由 20 ms 检查发现，父进程每 200 ms 判定共同结束，最终快照另记实际 elapsed；共同结束后单独 SHA 的耗时不计入完成时刻。`run_elapsed_seconds` 含 SHA/收尾，`cutoff_seconds` 表示发出共同结束信号的时间。
 
+较大的原始 peer 日志/配置/周期记录压缩为 `observations.tar.gz`，`analyze.py` 同时兼容旧的散文件和压缩记录。`series.py --right-go-peer PATH --left go --right go` 可对比两个实际二进制，仍须保证共同参数一致。编译与 race 检查不要与计时运行并发。
+
 `leecher_upload_before_completion/after_completion` 区分下载期与完成后中继；`leecher_raw_upload_share` 是 leecher 原始 payload 上传占比，含重传，不能冒充精确有效中继占比。完整完成且 SHA 正确时，`excess_payload_bytes` 为总下载 payload 超过所需数据的字节；Go wasted chunks 和 libtorrent redundant bytes 另存，不能直接等同。piece 首/二副本时间由每秒 bitfield 样本推导，误差约一个采样周期/副本；不等于首个有效中继块时间。
 
 128 MiB×50 五轮用于筛选，交替 A/B 顺序；512 MiB×50 三轮用于整片/partial/I/O 改动；1 GiB×50 至少三轮用于里程碑。单次 3–5% 变化不决定默认值；短测不是大种 parity 证明。先报告成功率和失败，再报告配对差值、传播、流量及资源证据。
+
+当前 fixture 是确定性重复模式，便于两臂 SHA 对齐，但 piece 内容会重复。它适合这一版合成对照，不能代表生产内容或存储缓存行为；大种验收前应升级为各 piece 内容互异的生成器并变更场景身份。已经归档的旧 fixture 不覆盖重写，亦不与新 fixture 混成配对样本。

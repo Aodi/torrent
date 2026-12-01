@@ -31,6 +31,12 @@ def main():
     if summary_path.exists():
         p.error("series already exists")
     summary = {"attempts": [], "pairs": [], "requested_pairs": args.pairs}
+    args.results.mkdir(parents=True, exist_ok=True)
+    try:
+        with summary_path.open("x") as stream:
+            json.dump(summary, stream)
+    except FileExistsError:
+        p.error("series already exists")
     for pair in range(1,args.pairs+1):
         for side in (("left", "right") if pair%2 else ("right", "left")):
             name = f"{args.name}-{side}-{pair:02d}"

@@ -2,9 +2,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from run import summarize, compact, sample_lines, invalidate
-from compare import compare
+from compare import compare, median_ratios
+from summarize import summarize as summarize_archive
+from analyze import analyze
+from series import main as run_series
 
 
 class ResultsTest(unittest.TestCase):
@@ -44,6 +48,48 @@ class ResultsTest(unittest.TestCase):
         self.assertFalse(result["valid"])
         self.assertEqual(result["success"], 1)
         self.assertIsNone(result["t100_seconds"])
+
+    def test_incomplete_series_has_no_performance_claim(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path/"trial-series.json").write_text(json.dumps({"requested_pairs": 2, "attempts": []}))
+            series = summarize_archive(path)["series"]
+            self.assertEqual(len(series), 1)
+            self.assertFalse(series[0]["valid"])
+            self.assertIsNone(series[0]["median_paired_ratios"])
+
+    def test_startup_failure_without_manifest_is_preserved(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            attempt = path/"failed-startup"
+            attempt.mkdir()
+            (attempt/"result.json").write_text(json.dumps(summarize([], 2)))
+            attempts = summarize_archive(path)["attempts"]
+            self.assertEqual(len(attempts), 1)
+            self.assertFalse(attempts[0]["result"]["valid"])
+
+    def test_mixed_scenarios_cannot_be_aggregated(self):
+        with self.assertRaises(ValueError):
+            median_ratios([{"scenario_id": "a"}, {"scenario_id": "b"}])
+
+    def test_legacy_cutoff_is_not_guessed(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path/"manifest.json").write_text(json.dumps({"scenario": {}, "scenario_id": "legacy", "client": "go"}))
+            (path/"result.json").write_text(json.dumps({"elapsed_seconds": 10}))
+            self.assertEqual(analyze(path)["checkpoints"], [])
+            self.assertIn("legacy", analyze(path)["unavailable_reason"])
+
+    def test_series_reserves_ledger_before_starting_worker(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"trial-series.json"
+            def fail_worker(cmd):
+                self.assertEqual(json.loads(path.read_text())["attempts"], [])
+                return 1
+            with patch("sys.argv", ["series", "--name", "trial", "--pairs", "1", "--results", root]), \
+                 patch("series.subprocess.call", side_effect=fail_worker):
+                self.assertEqual(run_series(), 1)
+            self.assertEqual(json.loads(path.read_text())["attempts"][0]["exit_code"], 1)
 
     def test_comparison_rejects_conditions_and_failures(self):
         with tempfile.TemporaryDirectory() as root:

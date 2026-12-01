@@ -12,6 +12,12 @@ def analyze(root):
     manifest = json.loads((root/"manifest.json").read_text())
     result = json.loads((root/"result.json").read_text())
     scenario = manifest["scenario"]
+    if "cutoff_seconds" not in result:
+        summary = {"scenario_id": manifest["scenario_id"], "client": manifest["client"],
+                   "checkpoints": [], "resources": {},
+                   "unavailable_reason": "legacy schema has no common cutoff_seconds"}
+        write_json(root/"analysis.json", summary)
+        return summary
     streams = []
     for i in range(scenario["leechers"]+1):
         streams.append([json.loads(line) for line in sample_lines(root, i)])

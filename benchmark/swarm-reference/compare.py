@@ -18,6 +18,13 @@ def compare(left, right):
                 ("p25_seconds", "p50_seconds", "p75_seconds", "t90_seconds", "t100_seconds")}}
 
 
+def median_ratios(pairs):
+    if not pairs or len({p["scenario_id"] for p in pairs}) != 1:
+        raise ValueError("cannot aggregate empty or mixed-scenario pairs")
+    return {key: statistics.median(p["ratios_right_over_left"][key] for p in pairs)
+            for key in pairs[0]["ratios_right_over_left"]}
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("paths", nargs="+", type=Path, help="alternating left right archive directories")
@@ -25,6 +32,4 @@ if __name__ == "__main__":
     if len(args.paths) % 2:
         p.error("provide a left and right directory for every pair")
     pairs = [compare(*args.paths[i:i+2]) for i in range(0,len(args.paths),2)]
-    print(json.dumps({"pairs": pairs, "median_paired_ratios": {
-        k: statistics.median(r["ratios_right_over_left"][k] for r in pairs)
-        for k in pairs[0]["ratios_right_over_left"]}}, indent=2))
+    print(json.dumps({"pairs": pairs, "median_paired_ratios": median_ratios(pairs)}, indent=2))

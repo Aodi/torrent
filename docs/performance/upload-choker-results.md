@@ -97,7 +97,7 @@ Five measured `128 MiB x 50` in-process runs produced:
 | role-aware | 6.81 s | 7.32 s | 7.62 s | 0.175 |
 
 This suggested a roughly 5% t100 improvement but a slightly worse median and
-fairness. A same-binary full-stack `128 MiB x 50` comparison did not reproduce
+fairness. A historical single-run full-stack `128 MiB x 50` comparison did not reproduce
 the benefit:
 
 | Mode | t50 | t90 | t100 |
@@ -105,8 +105,4 @@ the benefit:
 | round-robin | 29.34 s | 31.97 s | 32.55 s |
 | role-aware | 33.31 s | 35.72 s | 36.30 s |
 
-Role-aware was about 12% slower at t100 in the full production topology. It
-remains an opt-in experimental mode; the production default stays round-robin.
-The likely issue is that strict reciprocity underuses peers that become useful
-after the one-second accounting boundary. Future work should combine reciprocity
-with piece utility rather than use download-rate ranking alone.
+历史数值中 role-aware 的 t100 约高 12%，但没有完整归档可核对的镜像身份与功能生效证据，不能认定为同二进制的因果对照，也不能把一秒 accounting boundary 当成已证实根因。两轮均完成只证明相应运行的活性；模式保持 opt-in，生产默认 round-robin。后续使用 `benchmark/swarm-reference` 的统一窗口和交替重复结果重新判断，参见 `libtorrent-parity-20261201.md`。

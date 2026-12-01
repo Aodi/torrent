@@ -82,6 +82,8 @@ disabled and `30.06/32.65/32.98 s` with it enabled. Because the full-stack run
 did not reproduce the in-process gain, the pipeline remains disabled by default
 and enabled only for latency/loss experiments.
 
+2026-12-01 测量修订：上述全栈单轮未保留完整镜像身份与功能生效证据，数值保留为历史观测，不能用于证明 pipeline 无效或已获得产品收益。新版独立进程对照与每次 build/镜像清单见 `libtorrent-parity-20261201.md`。loopback 与有 RTT/loss 的结果分开，默认继续 opt-in。
+
 ## Full Payload Diagnostic
 
 A 128 MiB, 100 Mbps seed / 20 Mbps leecher, 50 ms RTT attempt did not finish

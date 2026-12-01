@@ -1,5 +1,28 @@
 # Libtorrent Parity for High-Concurrency Swarm Efficiency Implementation Plan
 
+## 2026-12-01 执行修订（优先于下面的旧步骤）
+
+设计见 `docs/performance/parity-design-20261201.md`。用户已授权按需执行；本轮在当前会话实施，不派生代理。
+
+- [x] 在 torrent `benchmark/swarm-peer/main.go` 增加独立 Go peer，复用公开配置/API；原有机制单测保留。
+- [x] 在 torrent `benchmark/swarm-reference` 实现共享编排器（保留 Agent 旧脚本的现有未提交删除）；复用相同 fixture、拓扑、屏障和结束窗口，补齐缺失/重复/失败与场景匹配测试。
+- [x] 修复进程内 Go 超时结果落盘及周期采样；修复 Swarm Lab 结果被 reset 删除和失败不归档。
+- [x] Linux smoke 验证成功/超时均落盘，完成后上传继续计数，每轮清理临时数据。
+- [x] 修复有界候选扫描丢失每 torrent 分片偏好，复现旧代码失败并覆盖 readahead/urgency/partial/rarity；单轮未见明确加速，不冒充已通过性能门禁。
+- [x] 修复空队列使 watchdog 永久失效，增加 timer Pause 与真实 TCP 扣住一块的恢复回归；仅修故障正确性，不要求健康 swarm 加速。
+- [x] 实验 opt-in pipeline 半窗低水位补请求，覆盖真实 TCP 部分无响应；五组 t100 全部变慢、配对中位数 +14.85%，已撤回，不改 Agent 默认值。
+- [x] 完成 128 MiB × 50 的 Go / libtorrent 五组交替基线，双方 250/250 正确；未达到 parity。
+- [x] 完成单变量低水位补请求五组对照，双方 250/250 正确；负向候选不进入放大测试。
+- [x] 单列真实 netem payload 诊断（50 ms RTT / 0% loss、一组、双方 50/50）；未冒充五轮或 1% loss 门禁，role-aware 不扩大无依据矩阵。
+- [ ] whole-piece/partial 使用 torrent 级字节与连接软预算，而非旧 Task 5 的硬 cap；先过传播指标筛选，再做 512 MiB×50 三组与 1 GiB×50 至少三组确认。
+- [x] 汇总中文结论和全部尝试，整理 devbox，分别本地提交两仓变更；不 push，不改 Agent 生产默认/依赖。
+
+参考版本改为已安装的 **libtorrent 2.0.8.0**，不声称已验证 RC_2_1。大种为主要验收；原 128 MiB 仅筛选。未全完成的 t100 无效，失败保留并进入分母；上传总量统一到 swarm 结束信号附近，并记录各 peer 实际采样时刻。网络整形与主机资源影响分开记录。
+
+旧 Task 1–4 的实现提交已存在，但其完整实验门禁并未全部通过，不能整项勾选。状态：Task 1 本轮重建统一对照；Task 2/3 已实现，故障/异构链路门禁仍待补；Task 4 已实现并补 role/optimistic 回归，收益仍待重复验证；Task 5/6 未完成。当前执行状态以上方清单与中文结果报告为准，旧步骤保留用于追溯。
+
+本轮恢复测试基建与请求正确性，性能候选继续 opt-in；任何远端 push 或 BreezeAgent 生产默认/依赖调整都必须先向用户说明并等待确认。下面旧验收项中的速度阈值仅是必要证据，不替代此确认，也不用于否定已经复现的故障修复。1 GiB 不是日常门禁；未做的 RTT/loss、异构/churn 和产品路径验证不得勾选。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Improve t90/t100 and aggregate transfer efficiency for one-seed, many-leecher swarms, with a repeatable libtorrent reference comparison and a target of staying within 5% of libtorrent completion time.
