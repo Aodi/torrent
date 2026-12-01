@@ -33,6 +33,8 @@ func pieceOrderLess(i, j *PieceRequestOrderItem) multiless.Computation {
 		// order, but it has availability 0?
 		i.State.Availability, j.State.Availability,
 	).Compare(
+		i.State.RequestOrder, j.State.RequestOrder,
+	).Compare(
 		i.Key.Index, j.Key.Index,
 	).Lazy(func() multiless.Computation {
 		a := i.Key.InfoHash.Value()

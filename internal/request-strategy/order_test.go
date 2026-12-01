@@ -26,6 +26,32 @@ type testInput struct {
 	t *testTorrent
 }
 
+func TestPiecePreferencePreservesUrgencyAndRarity(t *testing.T) {
+	base := PieceRequestOrderItem{State: PieceRequestOrderState{
+		Priority: types.PiecePriorityNormal, Availability: 2, RequestOrder: 10,
+	}}
+	for _, kind := range []string{"priority", "partial", "rarity", "preference"} {
+		t.Run(kind, func(t *testing.T) {
+			preferred := base
+			preferred.Key.Index = 100
+			preferred.State.RequestOrder = 20
+			switch kind {
+			case "priority":
+				preferred.State.Priority = types.PiecePriorityHigh
+			case "partial":
+				preferred.State.Partial = true
+			case "rarity":
+				preferred.State.Availability = 1
+			case "preference":
+				preferred.State.RequestOrder = 0
+			}
+			if !preferred.Less(&base) || base.Less(&preferred) {
+				t.Fatalf("%s precedence was lost", kind)
+			}
+		})
+	}
+}
+
 func (in testInput) Torrent(metainfo.Hash) Torrent { return in.t }
 
 func (testInput) Capacity() (int64, bool) { return 0, false }

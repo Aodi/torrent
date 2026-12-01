@@ -25,11 +25,15 @@ type (
 )
 
 func (t *Torrent) requestStrategyPieceOrderState(i int) requestStrategy.PieceRequestOrderState {
-	return requestStrategy.PieceRequestOrderState{
+	state := requestStrategy.PieceRequestOrderState{
 		Priority:     t.piece(i).purePriority(),
 		Partial:      t.piecePartiallyDownloaded(i),
 		Availability: t.piece(i).availability(),
 	}
+	if state.Priority != PiecePriorityReadahead {
+		state.RequestOrder = t.pieceRequestOrder[i]
+	}
+	return state
 }
 
 type (

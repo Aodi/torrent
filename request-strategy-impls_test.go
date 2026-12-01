@@ -122,6 +122,43 @@ func TestRequestCandidateLimitSkipsRequestsHeldByOtherPeers(t *testing.T) {
 	}
 }
 
+func TestRequestCandidateLimitPreservesPiecePreference(t *testing.T) {
+	cl := newTestingClient(t)
+	tor, _ := cl.AddTorrentOpt(AddTorrentOpts{InfoHash: testingTorrentInfoHash, Storage: &storageClient{}})
+	const pieceLength, numPieces = 256 << 10, 8
+	qt.Assert(t, qt.IsNil(tor.setInfoUnlocked(&metainfo.Info{
+		Pieces: make([]byte, numPieces*metainfo.HashSize), PieceLength: pieceLength, Length: pieceLength * numPieces,
+	})))
+	peer := cl.newConnection(nil, newConnectionOpts{network: "test"})
+	peer.setTorrent(tor)
+	peer.onPeerSentHaveAll()
+	peer.wireState.RecvUnchoke()
+	cl.lock()
+	defer cl.unlock()
+	for i := range numPieces {
+		tor.pieceRequestOrder[i] = numPieces - 1 - i
+		tor.pieces[i].priority.Raise(PiecePriorityNormal)
+		tor.updatePiecePriorityNoRequests(i)
+	}
+	desired := peer.getDesiredRequestState()
+	qt.Assert(t, qt.HasLen(desired.Requests.requestIndexes, peer.requestCandidateLimit()))
+	for _, req := range desired.Requests.requestIndexes {
+		if piece := tor.pieceIndexOfRequestIndex(req); piece < numPieces-2 {
+			t.Fatalf("candidate cap discarded preferred pieces: picked piece %d, want %d or %d", piece, numPieces-2, numPieces-1)
+		}
+	}
+	for i := range numPieces {
+		tor.pieces[i].priority.Raise(PiecePriorityReadahead)
+		tor.updatePiecePriorityNoRequests(i)
+	}
+	desired = peer.getDesiredRequestState()
+	for _, req := range desired.Requests.requestIndexes {
+		if piece := tor.pieceIndexOfRequestIndex(req); piece >= 2 {
+			t.Fatalf("readahead lost sequential preference: piece %d", piece)
+		}
+	}
+}
+
 func TestPeerReacquiresInterestAfterHaveAll(t *testing.T) {
 	cl := newTestingClient(t)
 	tor, new := cl.AddTorrentOpt(AddTorrentOpts{

@@ -40,6 +40,8 @@ type PieceRequestOrderKey struct {
 
 type PieceRequestOrderState struct {
 	Availability int
+	// Stable per-torrent preference must be applied before a bounded candidate scan.
+	RequestOrder int
 	Priority     piecePriority
 	Partial      bool
 }
