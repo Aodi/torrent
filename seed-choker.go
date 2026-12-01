@@ -14,6 +14,8 @@ const (
 	SeedChokerRoundRobin SeedChokerMode = iota
 	SeedChokerAntiLeech
 	SeedChokerFastestUpload
+	SeedChokerReciprocal
+	SeedChokerRoleAware
 )
 
 // SeedChokerConfig controls seed-wide upload slot allocation.
@@ -40,17 +42,18 @@ func DefaultSeedChokerConfig() SeedChokerConfig {
 }
 
 type seedChokerPeer struct {
-	ID                   PeerID
-	Interested           bool
-	Seed                 bool
-	Priority             int
-	Unchoked             bool
-	UploadedSinceUnchoke int64
-	UploadedInLastRound  int64
-	TotalUploaded        int64
-	PiecesHeld           int
-	LastUnchokedAt       time.Time
-	LastOptimisticAt     time.Time
+	ID                    PeerID
+	Interested            bool
+	Seed                  bool
+	Priority              int
+	Unchoked              bool
+	UploadedSinceUnchoke  int64
+	UploadedInLastRound   int64
+	DownloadedInLastRound int64
+	TotalUploaded         int64
+	PiecesHeld            int
+	LastUnchokedAt        time.Time
+	LastOptimisticAt      time.Time
 }
 
 type seedChokerDecision struct {
@@ -64,10 +67,11 @@ type seedChokerPlanner struct {
 }
 
 type seedChokerPeerState struct {
-	lastUnchokedAt       time.Time
-	lastOptimisticAt     time.Time
-	lastObservedUploaded int64
-	uploadedAtUnchoke    int64
+	lastUnchokedAt         time.Time
+	lastOptimisticAt       time.Time
+	lastObservedUploaded   int64
+	lastObservedDownloaded int64
+	uploadedAtUnchoke      int64
 }
 
 type seedChokerState struct {
@@ -157,7 +161,7 @@ func (me SeedChokerConfig) normalized() SeedChokerConfig {
 	if me.RoundInterval <= 0 {
 		me.RoundInterval = 10 * time.Second
 	}
-	if me.Mode > SeedChokerFastestUpload {
+	if me.Mode > SeedChokerRoleAware {
 		me.Mode = SeedChokerRoundRobin
 	}
 	return me
@@ -169,6 +173,10 @@ func (me SeedChokerMode) reason() string {
 		return "anti-leech"
 	case SeedChokerFastestUpload:
 		return "fastest-upload"
+	case SeedChokerReciprocal:
+		return "reciprocal"
+	case SeedChokerRoleAware:
+		return "role-aware"
 	default:
 		return "round-robin"
 	}
@@ -201,6 +209,21 @@ func sortSeedChokerPeers(
 			}
 		case SeedChokerFastestUpload:
 			if n := cmp.Compare(right.UploadedInLastRound, left.UploadedInLastRound); n != 0 {
+				return n < 0
+			}
+		case SeedChokerReciprocal:
+			leftQuotaComplete := seedChokerQuotaComplete(left, config, now, pieceLength)
+			rightQuotaComplete := seedChokerQuotaComplete(right, config, now, pieceLength)
+			if leftQuotaComplete != rightQuotaComplete {
+				return !leftQuotaComplete
+			}
+			if n := cmp.Compare(right.DownloadedInLastRound, left.DownloadedInLastRound); n != 0 {
+				return n < 0
+			}
+			if left.Unchoked != right.Unchoked {
+				return left.Unchoked
+			}
+			if n := cmp.Compare(left.PiecesHeld, right.PiecesHeld); n != 0 {
 				return n < 0
 			}
 		default:
@@ -281,13 +304,23 @@ func (t *Torrent) effectiveUploadChokerConfig() SeedChokerConfig {
 	if t.cl == nil || t.cl.config == nil {
 		return SeedChokerConfig{}
 	}
+	var config SeedChokerConfig
 	if t.cl.config.UploadChoker.Enabled {
-		return t.cl.config.UploadChoker.normalized()
+		config = t.cl.config.UploadChoker
+	} else if t.seeding() {
+		config = t.cl.config.SeedChoker
+	} else {
+		return SeedChokerConfig{}
 	}
-	if t.seeding() {
-		return t.cl.config.SeedChoker.normalized()
+	config = config.normalized()
+	if config.Mode == SeedChokerRoleAware {
+		if t.seeding() {
+			config.Mode = SeedChokerRoundRobin
+		} else {
+			config.Mode = SeedChokerReciprocal
+		}
 	}
-	return SeedChokerConfig{}
+	return config
 }
 
 func (t *Torrent) seedChokerTimerFired() {
@@ -357,13 +390,17 @@ func (me *seedChokerState) refreshLocked(
 		}
 		state := me.peerStates[conn.PeerID]
 		if state == nil {
-			state = new(seedChokerPeerState)
+			stats := conn._stats.Copy()
+			state = &seedChokerPeerState{lastObservedDownloaded: stats.BytesReadUsefulData.Int64()}
 			me.peerStates[conn.PeerID] = state
 		}
 		stats := conn._stats.Copy()
 		totalUploaded := stats.BytesWrittenData.Int64()
+		totalDownloaded := stats.BytesReadUsefulData.Int64()
 		uploadedInLastRound := max(int64(0), totalUploaded-state.lastObservedUploaded)
+		downloadedInLastRound := max(int64(0), totalDownloaded-state.lastObservedDownloaded)
 		state.lastObservedUploaded = totalUploaded
+		state.lastObservedDownloaded = totalDownloaded
 		allPieces, knownAllPieces := conn.peerHasAllPieces()
 		unchoked := !conn.wireState.Choking()
 		if state.lastUnchokedAt.IsZero() {
@@ -374,16 +411,17 @@ func (me *seedChokerState) refreshLocked(
 		}
 		active[conn.PeerID] = struct{}{}
 		peers = append(peers, seedChokerPeer{
-			ID:                   conn.PeerID,
-			Interested:           conn.wireState.PeerInterested(),
-			Seed:                 knownAllPieces && allPieces,
-			Unchoked:             unchoked,
-			UploadedSinceUnchoke: max(int64(0), totalUploaded-state.uploadedAtUnchoke),
-			UploadedInLastRound:  uploadedInLastRound,
-			TotalUploaded:        totalUploaded,
-			PiecesHeld:           conn.wireState.RemotePieceCount(t.numPiecesOption()),
-			LastUnchokedAt:       state.lastUnchokedAt,
-			LastOptimisticAt:     state.lastOptimisticAt,
+			ID:                    conn.PeerID,
+			Interested:            conn.wireState.PeerInterested(),
+			Seed:                  knownAllPieces && allPieces,
+			Unchoked:              unchoked,
+			UploadedSinceUnchoke:  max(int64(0), totalUploaded-state.uploadedAtUnchoke),
+			UploadedInLastRound:   uploadedInLastRound,
+			DownloadedInLastRound: downloadedInLastRound,
+			TotalUploaded:         totalUploaded,
+			PiecesHeld:            conn.wireState.RemotePieceCount(t.numPiecesOption()),
+			LastUnchokedAt:        state.lastUnchokedAt,
+			LastOptimisticAt:      state.lastOptimisticAt,
 		})
 	}
 	for peerID := range me.peerStates {

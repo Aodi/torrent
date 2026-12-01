@@ -1057,6 +1057,10 @@ func envSeedChokerMode(tb testing.TB, envName string, fallback SeedChokerMode) S
 		return SeedChokerAntiLeech
 	case "fastest-upload", "fastest_upload", "fastest":
 		return SeedChokerFastestUpload
+	case "reciprocal":
+		return SeedChokerReciprocal
+	case "role-aware", "role_aware":
+		return SeedChokerRoleAware
 	default:
 		tb.Fatalf("unknown seed choker mode %q", value)
 		panic("unreachable")

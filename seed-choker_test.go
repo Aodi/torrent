@@ -150,6 +150,22 @@ func TestSeedChokerOptimisticSlotsRespectUploadBudget(t *testing.T) {
 	}
 }
 
+func TestSeedChokerReciprocalPrefersActiveDownloaders(t *testing.T) {
+	low := seedChokerTestPeer(1)
+	low.DownloadedInLastRound = 32 << 10
+	high := seedChokerTestPeer(2)
+	high.DownloadedInLastRound = 256 << 10
+	decisions := (seedChokerPlanner{config: SeedChokerConfig{
+		Enabled:         true,
+		Mode:            SeedChokerReciprocal,
+		UploadSlots:     1,
+		OptimisticSlots: 0,
+	}}).plan([]seedChokerPeer{low, high}, time.Unix(1000, 0), 100, 1000)
+	if got := seedChokerDecisionIDs(decisions); !reflect.DeepEqual(got, []byte{2}) {
+		t.Fatalf("reciprocal selected peers = %v", got)
+	}
+}
+
 func TestSeedChokerDeterministicTieBreak(t *testing.T) {
 	now := time.Unix(1000, 0)
 	planner := seedChokerPlanner{config: SeedChokerConfig{
