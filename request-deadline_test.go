@@ -189,9 +189,6 @@ func testWithheldBlockRecovery(t *testing.T, pipeline bool) {
 	if !withheld.Load() || timeouts == 0 || stats.BytesReadUsefulData.Int64() < 2*int64(defaultChunkSize) {
 		t.Fatalf("fault path did not trigger: withheld=%v timeouts=%d useful=%d %s", withheld.Load(), timeouts, stats.BytesReadUsefulData.Int64(), swarmTorrentDiagnostic(tor))
 	}
-	if pipeline && stats.BytesReadUsefulData.Int64() < f.payloadSize-int64(defaultChunkSize) {
-		t.Fatalf("slow block prevented pipeline refill: useful=%d/%d", stats.BytesReadUsefulData.Int64(), f.payloadSize)
-	}
 	healthyDir := t.TempDir()
 	if err := writeSwarmPayload(filepath.Join(healthyDir, "payload.bin"), f.payloadSize); err != nil {
 		t.Fatal(err)

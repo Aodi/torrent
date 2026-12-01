@@ -273,9 +273,6 @@ func (t *Torrent) acceptChunk(from chunkProvider, msg *pp.Message, intended bool
 		cn.requestRate.add(int64(len(msg.Piece)), now)
 		cn.updateAdaptiveRequestWindow()
 		cn.noteRequestProgress()
-		if cn.cl.config.RequestPipeline.Enabled && cn.isLowOnRequests() {
-			cn.onNeedUpdateRequests("adaptive request window")
-		}
 	}
 
 	// Record that the chunk hasn't been written yet before we do anything with it.

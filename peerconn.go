@@ -2314,10 +2314,6 @@ func (p *PeerConn) uncancelledRequests() uint64 {
 }
 
 func (p *PeerConn) isLowOnRequests() bool {
-	if p.cl.config.RequestPipeline.Enabled && !p.requestSnubbed {
-		pending := p.wireState.NumRequests() + p.wireState.NumCancelled()
-		return pending < max(1, p.nominalMaxRequests()/2)
-	}
 	return p.wireState.LowOnRequests()
 }
 
