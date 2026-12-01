@@ -18,6 +18,7 @@ def main():
     p.add_argument("--right", choices=("go", "libtorrent"), default="libtorrent")
     p.add_argument("--right-pipeline", action="store_true")
     p.add_argument("--right-role-aware", action="store_true")
+    p.add_argument("--right-go-peer", type=Path)
     p.add_argument("--netem", action="store_true")
     p.add_argument("--results", type=Path, default=Path.home()/"breeze-benchmark"/"results")
     p.add_argument("args", nargs=argparse.REMAINDER)
@@ -36,6 +37,8 @@ def main():
             cmd = [sys.executable, str(scripts/"run.py"), "--client", getattr(args, side),
                    "--name", name, "--results", str(args.results), *extra]
             if side == "right":
+                if args.right_go_peer:
+                    cmd += ["--go-peer", str(args.right_go_peer)]
                 if args.right_pipeline:
                     cmd += ["--pipeline"]
                 if args.right_role_aware:

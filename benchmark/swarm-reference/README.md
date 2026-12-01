@@ -17,6 +17,9 @@ python3 -m unittest discover -s benchmark/swarm-reference -v
 python3 benchmark/swarm-reference/run.py --client go --go-peer "$LAB/swarm-peer" --go "$GO" --name go-01
 python3 benchmark/swarm-reference/run.py --client libtorrent --name lt-01
 python3 benchmark/swarm-reference/compare.py "$LAB/results/go-01" "$LAB/results/lt-01"
+python3 benchmark/swarm-reference/series.py --name parity --pairs 5 -- \
+  --go-peer "$LAB/swarm-peer" --go "$GO"
+python3 benchmark/swarm-reference/analyze.py "$LAB/results/go-01" "$LAB/results/lt-01"
 ```
 
 默认：128 MiB、4 MiB pieces、1 seed + 50 leecher、各 30 连接/16 槽、seed 上传 12,500,000 B/s、leecher 上传 2,500,000 B/s、下载不限速、240 秒超时。`--pipeline`、`--mode role-aware` 是 Go 消融；不修改产品默认配置。相同候选图不保证相同实际建连，实际 neighbors 随样本留档。两库 choker/缓冲/rate limiter 的内部策略不同，保留为被比较实现；这不是已对齐全部内部算法的实验。

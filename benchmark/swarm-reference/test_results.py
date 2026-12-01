@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from run import summarize
+from run import summarize, compact, sample_lines, invalidate
 from compare import compare
 
 
@@ -29,6 +29,21 @@ class ResultsTest(unittest.TestCase):
         self.assertEqual((r["p25_seconds"], r["p50_seconds"], r["p75_seconds"], r["t100_seconds"]), (1,2,3,4))
         self.assertEqual(r["gini"], .25)
         self.assertEqual(r["success"], 4)
+
+    def test_compaction_preserves_observations(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path/"peer-1.samples").write_text('{"pieces":[1]}\n')
+            compact(path)
+            self.assertFalse((path/"peer-1.samples").exists())
+            self.assertEqual(sample_lines(path,1), ['{"pieces":[1]}'])
+
+    def test_runtime_error_invalidates_complete_times(self):
+        result = summarize([self.peer(0), self.peer(1)], 1)
+        invalidate(result, "worker exited unexpectedly")
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["success"], 1)
+        self.assertIsNone(result["t100_seconds"])
 
     def test_comparison_rejects_conditions_and_failures(self):
         with tempfile.TemporaryDirectory() as root:

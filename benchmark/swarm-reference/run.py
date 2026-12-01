@@ -10,6 +10,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -34,6 +35,32 @@ def digest(path):
         for block in iter(lambda: stream.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def sample_lines(archive, index):
+    name = f"peer-{index}.samples"
+    path = archive / name
+    if path.exists():
+        return path.read_text().splitlines()
+    bundle = archive / "observations.tar.gz"
+    if bundle.exists():
+        with tarfile.open(bundle) as tar:
+            try:
+                return tar.extractfile(name).read().decode().splitlines()
+            except KeyError:
+                pass
+    return []
+
+
+def compact(archive):
+    files = sorted([*archive.glob("peer-*.*"), *archive.glob("config-*.json")])
+    if not files:
+        return
+    with tarfile.open(archive/"observations.tar.gz", "w:gz") as tar:
+        for path in files:
+            tar.add(path, arcname=path.name)
+    for path in files:
+        path.unlink()
 
 
 def summarize(records, expected):
@@ -69,6 +96,14 @@ def summarize(records, expected):
     return result
 
 
+def invalidate(result, error):
+    result["valid"] = False
+    result["error"] = error
+    for key in ("p25_seconds", "p50_seconds", "p75_seconds", "t90_seconds",
+                "t100_seconds", "std_seconds", "gini"):
+        result[key] = None
+
+
 def distribution(archive, records, size):
     seed = records[0].get("final", {}).get("uploaded_bytes", 0)
     leecher = sum(r.get("final", {}).get("uploaded_bytes", 0) for r in records[1:])
@@ -76,11 +111,8 @@ def distribution(archive, records, size):
                  else r.get("final", {}).get("uploaded_bytes", 0) for r in records[1:])
     copies = {}
     for idx in range(1, len(records)):
-        path = archive / f"peer-{idx}.samples"
         seen = set()
-        if not path.exists():
-            continue
-        for line in path.read_text().splitlines():
+        for line in sample_lines(archive, idx):
             s = json.loads(line)
             for piece in s.get("pieces") or []:
                 if piece not in seen:
@@ -234,6 +266,17 @@ def run(args):
                     "treatment": {"pipeline": args.pipeline, "choker_mode": args.mode,
                                   "stall_seconds": args.stall_seconds, "steal_grace_millis": args.steal_grace_millis},
                     "gomaxprocs": 1, "cpu_count": os.cpu_count(), "start_unix_ns": time.time_ns()}
+        if args.client == "libtorrent":
+            defaults = lt.default_settings()
+            manifest["effective_engine_options"] = {k: defaults[k] for k in (
+                "unchoke_interval", "optimistic_unchoke_interval", "num_optimistic_unchoke_slots",
+                "choking_algorithm", "seed_choking_algorithm", "request_timeout", "piece_timeout",
+                "whole_pieces_threshold", "max_out_request_queue")}
+        else:
+            manifest["effective_engine_options"] = {"upload_choker": args.mode,
+                "round_seconds": 1, "optimistic_slots": 2, "piece_quota": 4,
+                "request_pipeline": args.pipeline, "request_stall_seconds": args.stall_seconds,
+                "pipeline_min": 2, "pipeline_max": 64, "pipeline_queue_seconds": 2}
         write_json(archive / "manifest.json", manifest)
         if os.environ.get("SWARM_NETEM_CALIBRATION"):
             shutil.copy2(os.environ["SWARM_NETEM_CALIBRATION"], archive / "netem-calibration.txt")
@@ -289,6 +332,15 @@ def run(args):
     finally:
         cutoff_seconds = time.monotonic()-started
         write_json(root / "stop", {"unix_ns": time.time_ns()})
+        if os.environ.get("SWARM_NETEM_CALIBRATION"):
+            for name, cmd in (("netem-final", ["tc", "-s", "-j", "qdisc", "show", "dev", "lo"]),
+                              ("tcp-final", ["ss", "-tin"])):
+                try:
+                    completed = subprocess.run(cmd, capture_output=True, text=True)
+                    text = completed.stdout+completed.stderr
+                except OSError as exc:
+                    text = str(exc)
+                (archive / f"{name}.txt").write_text(text)
         stop_deadline = time.monotonic() + 15
         for p in processes:
             try:
@@ -320,13 +372,20 @@ def run(args):
             for path in root.glob("config-*.json"):
                 shutil.copy2(path, archive / path.name)
             result = summarize(records, args.leechers)
-            result["distribution"] = distribution(archive, result["peers"], args.size)
             if error:
-                result["valid"] = False
+                invalidate(result, error)
+            # Persist terminal records even if post-processing encounters damaged samples.
+            write_json(archive / "result.json", result)
+            try:
+                result["distribution"] = distribution(archive, result["peers"], args.size)
+            except (OSError, ValueError, KeyError) as exc:
+                error = f"observation analysis failed: {exc}"
+                invalidate(result, error)
             result.update({"error": error, "cutoff_seconds": cutoff_seconds,
                            "run_elapsed_seconds": time.monotonic()-started})
             write_json(archive / "result.json", result)
             write_json(archive / "host.json", host_samples)
+            compact(archive)
             print(json.dumps({k:v for k,v in result.items() if k != "peers"}), flush=True)
         finally:
             # mkdtemp created this exact child; never remove the user-supplied parent.

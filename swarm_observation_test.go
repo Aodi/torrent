@@ -1,12 +1,29 @@
 package torrent
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
 	"testing"
 	"time"
 )
+
+func (result swarmResult) MarshalJSON() ([]byte, error) {
+	type rawResult swarmResult
+	var t50, t90, t100 *float64
+	if result.Valid {
+		t50, t90, t100 = &result.T50Seconds, &result.T90Seconds, &result.T100Seconds
+	}
+	return json.Marshal(struct {
+		*rawResult
+		T50  *float64 `json:"t50_seconds"`
+		T90  *float64 `json:"t90_seconds"`
+		T100 *float64 `json:"t100_seconds"`
+	}{(*rawResult)(&result), t50, t90, t100})
+}
 
 func swarmPercentile(times []time.Duration, q float64, expected int) *float64 {
 	if len(times) != expected || expected == 0 {
@@ -125,5 +142,36 @@ func TestSwarmObservationTimeout(t *testing.T) {
 	}
 	if swarmPercentile(nil, 1, 1) != nil {
 		t.Fatal("timeout must not have a complete-swarm percentile")
+	}
+}
+
+func TestSwarmFailedScenarioPersistsResult(t *testing.T) {
+	s := swarmScenarioForProfile(t, swarmProfileSynthetic)
+	s.Leechers = 1
+	s.Pieces = 1
+	s.RoundTripLatency = time.Second // Fault injection, not a TCP RTT performance model.
+	s.Timeout = time.Millisecond
+	result := runSwarmScenario(t, s)
+	path := filepath.Join(t.TempDir(), "attempt.json")
+	t.Setenv(swarmResultEnv, path)
+	reportSwarmResult(t, result)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved swarmResult
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Valid || saved.Success != 0 || len(saved.Failures) != 1 ||
+		len(saved.Peers) != 1 || saved.Peers[0].Status != "timeout" || saved.P50Seconds != nil {
+		t.Fatalf("failed attempt was not preserved: %+v", saved)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["t100_seconds"] != nil {
+		t.Fatal("failed swarm has a numeric t100")
 	}
 }

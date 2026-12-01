@@ -18,9 +18,7 @@ type (
 	ChunkSpec = types.ChunkSpec
 )
 
-// Piece request ordering factoring in storage limits, user-assigned priority, network availability.
-// Is it missing the random piece affinity assigned per torrent? Can we do that deterministically
-// per-client?
+// Piece request ordering factors in urgency, partial state, availability and per-torrent preference.
 func pieceOrderLess(i, j *PieceRequestOrderItem) multiless.Computation {
 	return multiless.New().Compare(
 		int(j.State.Priority), int(i.State.Priority),

@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from run import write_json
+from run import sample_lines, write_json
 
 
 def analyze(root):
@@ -14,8 +14,7 @@ def analyze(root):
     scenario = manifest["scenario"]
     streams = []
     for i in range(scenario["leechers"]+1):
-        path = root/f"peer-{i}.samples"
-        streams.append([json.loads(line) for line in path.read_text().splitlines()] if path.exists() else [])
+        streams.append([json.loads(line) for line in sample_lines(root, i)])
     positions = [0]*len(streams)
     checkpoints = []
     remaining = [.1,.25,.5,.75,.9]

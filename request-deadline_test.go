@@ -181,9 +181,9 @@ func testWithheldBlockRecovery(t *testing.T, pipeline bool) {
 	timeouts := 0
 	for timeouts == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
-		leecher.rLock()
+		leecher.lock()
 		timeouts = tor.requestStallTimeouts
-		leecher.rUnlock()
+		leecher.unlock()
 	}
 	stats := tor.Stats()
 	if !withheld.Load() || timeouts == 0 || stats.BytesReadUsefulData.Int64() < 2*int64(defaultChunkSize) {

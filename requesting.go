@@ -297,7 +297,7 @@ func mergeRequestCandidates(primary, steal []RequestIndex, limit int) []RequestI
 
 func (p *PeerConn) requestCandidateLimit() int {
 	// The piece order is already sorted by urgency, partial state,
-	// availability and piece index. Keep enough alternatives to refill the
+	// availability and per-torrent preference. Keep enough alternatives to refill the
 	// peer pipeline without rebuilding a heap containing the entire readahead
 	// window after every received 16 KiB chunk.
 	return requestCandidateLimitFor(
