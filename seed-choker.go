@@ -148,6 +148,9 @@ func (me SeedChokerConfig) normalized() SeedChokerConfig {
 	if me.OptimisticSlots < 0 {
 		me.OptimisticSlots = 0
 	}
+	if me.OptimisticSlots > me.UploadSlots {
+		me.OptimisticSlots = me.UploadSlots
+	}
 	if me.PieceQuota <= 0 {
 		me.PieceQuota = 20
 	}

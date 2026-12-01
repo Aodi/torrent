@@ -127,6 +127,29 @@ func TestSeedChokerOptimisticRotation(t *testing.T) {
 	}
 }
 
+func TestSeedChokerOptimisticSlotsRespectUploadBudget(t *testing.T) {
+	config := SeedChokerConfig{
+		Enabled:         true,
+		UploadSlots:     1,
+		OptimisticSlots: 2,
+	}
+	peers := []seedChokerPeer{
+		seedChokerTestPeer(1),
+		seedChokerTestPeer(2),
+		seedChokerTestPeer(3),
+	}
+	decisions := (seedChokerPlanner{config: config}).plan(peers, time.Unix(1000, 0), 100, 1000)
+	if len(decisions) != config.UploadSlots {
+		t.Fatalf("selected %d peers with upload budget %d", len(decisions), config.UploadSlots)
+	}
+	if !decisions[0].Optimistic {
+		t.Fatalf("expected the sole slot to be optimistic: %+v", decisions[0])
+	}
+	if got := config.normalized().OptimisticSlots; got != config.UploadSlots {
+		t.Fatalf("normalized optimistic slots = %d, want %d", got, config.UploadSlots)
+	}
+}
+
 func TestSeedChokerDeterministicTieBreak(t *testing.T) {
 	now := time.Unix(1000, 0)
 	planner := seedChokerPlanner{config: SeedChokerConfig{
