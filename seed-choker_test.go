@@ -166,6 +166,49 @@ func TestSeedChokerReciprocalPrefersActiveDownloaders(t *testing.T) {
 	}
 }
 
+func TestSeedChokerReciprocalKeepsNewcomerOptimisticSlot(t *testing.T) {
+	now := time.Unix(1000, 0)
+	contributor := seedChokerTestPeer(1)
+	contributor.DownloadedInLastRound = 256 << 10
+	contributor.LastOptimisticAt = now
+	incumbent := seedChokerTestPeer(2)
+	incumbent.LastOptimisticAt = now
+	newcomer := seedChokerTestPeer(3)
+	decisions := (seedChokerPlanner{config: SeedChokerConfig{
+		Enabled: true, Mode: SeedChokerReciprocal, UploadSlots: 2, OptimisticSlots: 1,
+	}}).plan([]seedChokerPeer{incumbent, newcomer, contributor}, now, 100, 1000)
+	if len(decisions) != 2 || decisions[0].ID != contributor.ID ||
+		decisions[1].ID != newcomer.ID || !decisions[1].Optimistic {
+		t.Fatalf("newcomer lost optimistic eligibility: %+v", decisions)
+	}
+}
+
+func TestSeedChokerRoleSpecific(t *testing.T) {
+	s := swarmScenarioForProfile(t, swarmProfileSynthetic)
+	s.UploadChoker.Enabled = true
+	s.UploadChoker.Mode = SeedChokerRoleAware
+	f := newSwarmFixture(t, s)
+	for _, seed := range []bool{false, true} {
+		dir := t.TempDir()
+		if seed {
+			dir = f.seedDataDir
+		}
+		cl := newSwarmClient(t, dir, seed, s, 2)
+		tor := addSwarmTorrent(t, cl, f, seed)
+		cl.lock()
+		got := tor.effectiveUploadChokerConfig()
+		cl.unlock()
+		cl.Close()
+		want := SeedChokerReciprocal
+		if seed {
+			want = SeedChokerRoundRobin
+		}
+		if !got.Enabled || got.Mode != want {
+			t.Fatalf("seed=%v got=%+v want=%v", seed, got, want)
+		}
+	}
+}
+
 func TestSeedChokerDeterministicTieBreak(t *testing.T) {
 	now := time.Unix(1000, 0)
 	planner := seedChokerPlanner{config: SeedChokerConfig{
