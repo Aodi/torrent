@@ -3638,6 +3638,11 @@ func (t *Torrent) requestingPeer(r RequestIndex) (ret *PeerConn) {
 	return
 }
 
+func (t *Torrent) requestHeldByAnotherPeer(r RequestIndex, peer *PeerConn) bool {
+	state, ok := t.requestState[r]
+	return ok && !state.hasHolder(peer)
+}
+
 func (t *Torrent) addConnWithAllPieces(p *PeerConn) {
 	if t.connsWithAllPieces == nil {
 		t.connsWithAllPieces = make(map[*PeerConn]struct{}, t.maxEstablishedConns)

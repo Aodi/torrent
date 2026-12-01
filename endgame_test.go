@@ -34,7 +34,7 @@ func TestEndgameConfigDuplicateEligibility(t *testing.T) {
 
 func TestEndgameHolderPromotion(t *testing.T) {
 	now := time.Unix(1000, 0)
-	a, b := new(PeerConn), new(PeerConn)
+	a, b, c := new(PeerConn), new(PeerConn), new(PeerConn)
 	req := RequestIndex(1)
 	tor := &Torrent{requestState: map[RequestIndex]requestState{
 		req: {
@@ -50,6 +50,12 @@ func TestEndgameHolderPromotion(t *testing.T) {
 	state, ok := tor.requestState[req]
 	if !ok || state.peer.Value() != b || state.holderCount() != 1 {
 		t.Fatalf("promotion failed: %+v", state)
+	}
+	if !tor.requestHeldByAnotherPeer(req, c) {
+		t.Fatal("promoted duplicate should block another request")
+	}
+	if tor.requestHeldByAnotherPeer(req, b) {
+		t.Fatal("current holder should not block its own request")
 	}
 	tor.removeRequestHolder(req, b)
 	if _, ok := tor.requestState[req]; ok {

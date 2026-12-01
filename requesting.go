@@ -438,6 +438,12 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 				continue
 			}
 			t.cancelRequest(req)
+			// Cancelling the primary can promote a duplicate endgame holder. Leave the request
+			// with that holder and reconsider it on a later update rather than calling request
+			// while its duplicate grace may still be active.
+			if t.requestHeldByAnotherPeer(req, p) {
+				continue
+			}
 		}
 		more = p.mustRequest(req)
 		if !more {
