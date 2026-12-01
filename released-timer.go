@@ -36,6 +36,11 @@ func (rt *releasedTimer) Reset(d time.Duration) {
 	rt.timer.Reset(d)
 }
 
+// Pause suspends the timer while retaining its callback for a later Reset.
+func (rt *releasedTimer) Pause() {
+	rt.timer.Stop()
+}
+
 // Stops the timer for good and releases its function. A call to the function that is already
 // running is not interrupted.
 func (rt *releasedTimer) Stop() {

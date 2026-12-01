@@ -52,7 +52,7 @@ func (cn *PeerConn) armRequestStallTimerLocked() {
 	}
 	if cn.wireState == nil || cn.wireState.NumRequests() == 0 {
 		if cn.requestStallTimer != nil {
-			cn.requestStallTimer.Stop()
+			cn.requestStallTimer.Pause()
 		}
 		return
 	}
@@ -62,7 +62,7 @@ func (cn *PeerConn) armRequestStallTimerLocked() {
 	}
 	earliest, ok := cn.t.nextRequestExpiry(cn)
 	if !ok {
-		cn.requestStallTimer.Stop()
+		cn.requestStallTimer.Pause()
 		return
 	}
 	delay := earliest.Add(timeout).Sub(time.Now())

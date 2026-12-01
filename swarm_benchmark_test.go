@@ -274,6 +274,7 @@ func newSwarmClient(
 	seed bool,
 	scenario swarmScenario,
 	maxPeers int,
+	configure ...func(*ClientConfig),
 ) *Client {
 	tb.Helper()
 	cfg := TestingConfig(tb)
@@ -314,6 +315,9 @@ func newSwarmClient(
 	}
 	if downloadBytesPerSecond > 0 {
 		cfg.DownloadRateLimiter = newSwarmRateLimiter(downloadBytesPerSecond)
+	}
+	for _, apply := range configure {
+		apply(cfg)
 	}
 	cl, err := NewClient(cfg)
 	if err != nil {
