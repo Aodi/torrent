@@ -1,6 +1,8 @@
 package torrent
 
 import (
+	peerWire "github.com/anacrolix/torrent/internal/peer-wire"
+	pp "github.com/anacrolix/torrent/peer_protocol"
 	"testing"
 	"time"
 )
@@ -37,6 +39,36 @@ func TestRequestPipelineFeatureOffPreservesPeakWindow(t *testing.T) {
 	pc.peakRequests = 4
 	if got := pc.nominalMaxRequests(); got != 8 {
 		t.Fatalf("feature-off window = %d", got)
+	}
+}
+
+func TestRequestPipelineRefillWatermark(t *testing.T) {
+	pc := &PeerConn{cl: &Client{config: &ClientConfig{RequestPipeline: RequestPipelineConfig{Enabled: true, MaxRequests: 64}}},
+		wireState: new(peerWire.State), adaptiveRequestWindow: 64, PeerMaxRequests: 100}
+	for i := 0; i < 64; i++ {
+		pc.wireState.SentRequest(Request{Index: pp.Integer(i)})
+	}
+	if pc.isLowOnRequests() {
+		t.Fatal("full window needs refill")
+	}
+	for i := 0; i < 32; i++ {
+		pc.wireState.RecvReject(Request{Index: pp.Integer(i)})
+	}
+	if pc.isLowOnRequests() {
+		t.Fatal("half-full window refilled prematurely")
+	}
+	pc.wireState.RecvReject(Request{Index: 32})
+	if !pc.isLowOnRequests() {
+		t.Fatal("pipeline waited for the entire queue to drain")
+	}
+	pc.requestSnubbed = true
+	if pc.isLowOnRequests() {
+		t.Fatal("snubbed peer refilled beyond its probe window")
+	}
+	pc.requestSnubbed = false
+	pc.cl.config.RequestPipeline.Enabled = false
+	if pc.isLowOnRequests() {
+		t.Fatal("disabled pipeline changed legacy refill policy")
 	}
 }
 

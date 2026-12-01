@@ -151,9 +151,16 @@ func TestRequestStallTimerCancelsOnlyExpiredRequests(t *testing.T) {
 }
 
 func TestRequestDeadlineRecoversWithheldBlockOverTCP(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testWithheldBlockRecovery(t, false) })
+	t.Run("pipeline", func(t *testing.T) { testWithheldBlockRecovery(t, true) })
+}
+
+func testWithheldBlockRecovery(t *testing.T, pipeline bool) {
+	t.Helper()
 	s := swarmScenarioForProfile(t, swarmProfileSynthetic)
 	s.Pieces = 4
 	s.RequestStallTimeout = 500 * time.Millisecond
+	s.RequestPipeline.Enabled = pipeline
 	f := newSwarmFixture(t, s)
 	var withheld atomic.Bool
 	bad := newSwarmClient(t, f.seedDataDir, true, s, 3, func(cfg *ClientConfig) {
@@ -181,6 +188,9 @@ func TestRequestDeadlineRecoversWithheldBlockOverTCP(t *testing.T) {
 	stats := tor.Stats()
 	if !withheld.Load() || timeouts == 0 || stats.BytesReadUsefulData.Int64() < 2*int64(defaultChunkSize) {
 		t.Fatalf("fault path did not trigger: withheld=%v timeouts=%d useful=%d %s", withheld.Load(), timeouts, stats.BytesReadUsefulData.Int64(), swarmTorrentDiagnostic(tor))
+	}
+	if pipeline && stats.BytesReadUsefulData.Int64() < f.payloadSize-int64(defaultChunkSize) {
+		t.Fatalf("slow block prevented pipeline refill: useful=%d/%d", stats.BytesReadUsefulData.Int64(), f.payloadSize)
 	}
 	healthyDir := t.TempDir()
 	if err := writeSwarmPayload(filepath.Join(healthyDir, "payload.bin"), f.payloadSize); err != nil {
