@@ -80,3 +80,33 @@ limit, 20 Mbps leecher upload limit, and external RTT/loss shaping. Compare 8 an
 duplicate or wasted upload traffic.
 
 Raw successful-run JSON is in `swarm-production-stall-20261127.jsonl`.
+
+## Reciprocal Leecher Scheduling Revision
+
+Date: 2026-12-01
+
+A reciprocal mode was added for leechers. It prioritizes peers that recently
+provided useful download data, while retaining quota hysteresis and optimistic
+slots. Role-aware mode maps seeds back to round-robin.
+
+Five measured `128 MiB x 50` in-process runs produced:
+
+| Mode | t50 | t90 | t100 | Gini |
+| --- | ---: | ---: | ---: | ---: |
+| round-robin | 6.66 s | 7.53 s | 8.03 s | 0.159 |
+| role-aware | 6.81 s | 7.32 s | 7.62 s | 0.175 |
+
+This suggested a roughly 5% t100 improvement but a slightly worse median and
+fairness. A same-binary full-stack `128 MiB x 50` comparison did not reproduce
+the benefit:
+
+| Mode | t50 | t90 | t100 |
+| --- | ---: | ---: | ---: |
+| round-robin | 29.34 s | 31.97 s | 32.55 s |
+| role-aware | 33.31 s | 35.72 s | 36.30 s |
+
+Role-aware was about 12% slower at t100 in the full production topology. It
+remains an opt-in experimental mode; the production default stays round-robin.
+The likely issue is that strict reciprocity underuses peers that become useful
+after the one-second accounting boundary. Future work should combine reciprocity
+with piece utility rather than use download-rate ranking alone.
