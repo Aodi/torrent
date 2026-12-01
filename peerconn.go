@@ -136,7 +136,9 @@ type PeerConn struct {
 
 	// Our outstanding requests and cancels awaiting replies, by RequestIndex, for the request
 	// strategy. wireState has the same requests as sent on the wire. Use requestIndexes.
-	requestState requestStrategy.PeerRequestState
+	requestState            requestStrategy.PeerRequestState
+	requestRate             requestRateEstimator
+	outstandingRequestBytes int64
 
 	// Outstanding peer requests (see wireState) are either waiting to be read from storage, or ready to
 	// be uploaded.
@@ -2166,6 +2168,7 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 	ppReq := cn.t.requestIndexToRequest(r)
 	panicif.False(cn.wireState.SentRequest(ppReq))
 	cn.requestIndexes().Requests.Add(r)
+	cn.outstandingRequestBytes += int64(ppReq.Length)
 	cn.updateExpectingChunks()
 	for _, f := range cn.callbacks.SentRequest {
 		f(PeerRequestEvent{cn, ppReq})
@@ -2223,9 +2226,11 @@ func (c *PeerConn) remoteRejectedRequest(req Request) bool {
 
 // Effects of an outstanding request being removed from wireState, other than by a cancel ack.
 func (c *PeerConn) onDeletedRequest(r RequestIndex) {
+	request := c.t.requestIndexToRequest(r)
 	for _, f := range c.callbacks.DeletedRequest {
-		f(PeerRequestEvent{c, c.t.requestIndexToRequest(r)})
+		f(PeerRequestEvent{c, request})
 	}
+	c.outstandingRequestBytes = max(0, c.outstandingRequestBytes-int64(request.Length))
 	c.updateExpectingChunks()
 	c.t.removeRequestHolder(r, c)
 	c.noteRequestWithoutProgress()

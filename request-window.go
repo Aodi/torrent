@@ -53,7 +53,12 @@ func (p *Peer) updateAdaptiveRequestWindow() {
 	if !config.Enabled || p.t == nil {
 		return
 	}
-	target := adaptiveRequestWindow(p.downloadRate(), p.t.chunkSize.Int(), config)
+	now := time.Now()
+	rate := p.requestRate.effectiveRate(now, p.t.averageRecentPeerRequestRate(now))
+	if rate <= 0 {
+		rate = p.downloadRate()
+	}
+	target := adaptiveRequestWindow(rate, p.t.chunkSize.Int(), config)
 	if target < p.adaptiveRequestWindow {
 		// Shrink gradually so one noisy sample doesn't collapse the pipeline.
 		target += (p.adaptiveRequestWindow - target + 1) / 2

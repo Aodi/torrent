@@ -45,6 +45,7 @@ type desiredPeerRequests struct {
 	requestIndexes []RequestIndex
 	peer           *PeerConn
 	pieceStates    *peerRequestPieceStates
+	peerQueueTimes map[*PeerConn]time.Duration
 	// The generation of pieceStates this was built against. The states are shared by all the
 	// Torrent's peers, so if someone else fills them while we're still sorting, our comparisons are
 	// against another peer's states.
@@ -134,10 +135,16 @@ func (p *desiredPeerRequests) lessByValue(leftRequest, rightRequest RequestIndex
 	}
 	if leftPeer != nil {
 		// The right peer should also be set, or we'd have resolved the computation by now.
-		ml = ml.Compare(
-			rightPeer.wireState.NumRequests(),
-			leftPeer.wireState.NumRequests(),
-		)
+		leftQueueTime, leftQueueKnown := p.peerQueueTimes[leftPeer]
+		rightQueueTime, rightQueueKnown := p.peerQueueTimes[rightPeer]
+		if leftQueueKnown && rightQueueKnown && leftQueueTime != rightQueueTime {
+			ml = ml.Compare(rightQueueTime.Nanoseconds(), leftQueueTime.Nanoseconds())
+		} else {
+			ml = ml.Compare(
+				rightPeer.wireState.NumRequests(),
+				leftPeer.wireState.NumRequests(),
+			)
+		}
 		// Could either of the lastRequested be Zero? That's what checking an existing peer is for.
 		leftLast := t.requestState[leftRequest].when
 		rightLast := t.requestState[rightRequest].when
@@ -213,6 +220,9 @@ func (p *PeerConn) getDesiredRequestState() (desired desiredRequestState) {
 		peer:           p,
 		pieceStates:    &t.requestPieceStates,
 		requestIndexes: t.requestIndexes,
+	}
+	if p.cl.config.RequestPipeline.Enabled {
+		requestHeap.peerQueueTimes = t.requestQueueTimes(time.Now())
 	}
 	candidateLimit := p.requestCandidateLimit()
 	var stealCandidates []RequestIndex
@@ -424,12 +434,29 @@ func (p *PeerConn) applyRequestState(next desiredRequestState) {
 				continue
 			}
 
-			// Don't steal from the poor.
-			diff := int64(current.Requests.GetCardinality()) + 1 - (int64(existing.uncancelledRequests()) - 1)
-			// Steal a request that leaves us with one more request than the existing peer
-			// connection if the stealer more recently received a chunk.
-			if diff > 1 || (diff == 1 && !p.lastUsefulChunkReceived.After(existing.lastUsefulChunkReceived)) {
-				continue
+			var (
+				newQueueTime       time.Duration
+				existingQueueTime  time.Duration
+				newQueueKnown      bool
+				existingQueueKnown bool
+			)
+			if p.cl.config.RequestPipeline.Enabled {
+				requestLength := int64(t.requestIndexToRequest(req).Length)
+				newQueueTime, newQueueKnown = p.requestQueueTime(requestLength)
+				existingQueueTime, existingQueueKnown = existing.requestQueueTime(0)
+			}
+			if newQueueKnown && existingQueueKnown {
+				if newQueueTime >= existingQueueTime {
+					continue
+				}
+			} else {
+				// Don't steal from the poor.
+				diff := int64(current.Requests.GetCardinality()) + 1 - (int64(existing.uncancelledRequests()) - 1)
+				// Steal a request that leaves us with one more request than the existing peer
+				// connection if the stealer more recently received a chunk.
+				if diff > 1 || (diff == 1 && !p.lastUsefulChunkReceived.After(existing.lastUsefulChunkReceived)) {
+					continue
+				}
 			}
 			// Don't steal a request the current holder has not had time to answer. The tests
 			// above compare queue depths, which say nothing about whether the block is already

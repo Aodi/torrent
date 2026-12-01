@@ -54,6 +54,31 @@ The default adaptive request pipeline was worse on the small RTT matrix:
 The conservative pipeline is more stable than the default, but neither is a
 clear improvement over no pipeline in this fixture.
 
+## Rate and Queue-Time Revision
+
+Date: 2026-12-01
+
+The pipeline now uses an eight-second useful-data rate window instead of the
+lifetime average. Peers without recent traffic use the swarm's recent peer-rate
+average; after 30 seconds of idleness they fall back to their observed peak.
+The same estimates produce a per-peer queue-time ETA used for candidate ordering
+and work stealing while `RequestPipeline.Enabled` is true.
+
+A Windows loopback `128 MiB x 50` comparison used five measured executions per
+arm with the upload choker at 16 slots and no external bandwidth limits. The
+first benchmark warm-up sample was excluded from medians:
+
+| Pipeline | t50 | t90 | t100 | Gini |
+| --- | ---: | ---: | ---: | ---: |
+| disabled | 6.72 s | 7.67 s | 7.97 s | 0.19 |
+| enabled, 2..64 requests / 2 s | 5.01 s | 6.54 s | 6.62 s | 0.17 |
+
+The enabled pipeline reduced median t100 by about 17% in this fixture. The
+sample is loopback-only and has no RTT/loss, so the next validation must repeat
+it on Linux netem before treating the result as a production throughput claim.
+New configurations default the pipeline to enabled; existing configurations
+that omit the field retain disabled behavior.
+
 ## Full Payload Diagnostic
 
 A 128 MiB, 100 Mbps seed / 20 Mbps leecher, 50 ms RTT attempt did not finish

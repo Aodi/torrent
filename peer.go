@@ -267,8 +267,10 @@ func (t *Torrent) acceptChunk(from chunkProvider, msg *pp.Message, intended bool
 	for _, f := range t.cl.config.Callbacks.ReceivedUsefulData {
 		f(ReceivedUsefulDataEvent{Source: from, Peer: from, Message: msg})
 	}
-	cs.lastUsefulChunkReceived = time.Now()
+	now := time.Now()
+	cs.lastUsefulChunkReceived = now
 	if cn, ok := from.TryAsPeerConn(); ok {
+		cn.requestRate.add(int64(len(msg.Piece)), now)
 		cn.updateAdaptiveRequestWindow()
 		cn.noteRequestProgress()
 	}
