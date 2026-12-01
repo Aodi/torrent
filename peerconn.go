@@ -82,7 +82,7 @@ type PeerConn struct {
 	needRequestUpdate     updateRequestReason
 	updateRequestsTimer   *releasedTimer
 	requestStallTimer     *releasedTimer
-	requestProgressAt     time.Time
+	requestSnubbed        bool
 	lastRequestUpdate     time.Time
 	peakRequests          maxRequests
 	adaptiveRequestWindow int
@@ -1311,6 +1311,7 @@ func (c *PeerConn) handleMessage(msg *pp.Message, st *readLoopState) (err error)
 		if !c.t._pendingPieces.IsEmpty() {
 			c.onNeedUpdateRequests("unchoked")
 		}
+		c.armRequestStallTimerLocked()
 		c.updateExpectingChunks()
 	case pp.Interested:
 		c.wireState.RecvInterested(true)
@@ -1942,6 +1943,9 @@ func (pc *PeerConn) onHashRequest(msg *pp.Message) error {
 
 // The actual value to use as the maximum outbound requests.
 func (cn *PeerConn) nominalMaxRequests() maxRequests {
+	if cn.requestSnubbed {
+		return 1
+	}
 	config := cn.cl.config.RequestPipeline.normalized()
 	if config.Enabled {
 		target := cn.adaptiveRequestWindow

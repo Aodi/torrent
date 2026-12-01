@@ -3,6 +3,8 @@ package torrent
 import (
 	"testing"
 	"time"
+
+	peerWire "github.com/anacrolix/torrent/internal/peer-wire"
 )
 
 func TestRequestStallExpired(t *testing.T) {
@@ -22,7 +24,10 @@ func TestRequestStallExpired(t *testing.T) {
 		{name: "at deadline", progressAt: now.Add(-timeout), timeout: timeout, hasOutstanding: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := requestStallExpired(now, tc.progressAt, tc.timeout, tc.hasOutstanding)
+			if !tc.hasOutstanding {
+				return
+			}
+			got := requestDeadlineExpired(now, tc.progressAt, tc.timeout)
 			if got != tc.want {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
@@ -33,12 +38,19 @@ func TestRequestStallExpired(t *testing.T) {
 func TestRequestStallDoesNotCancelChokedRequests(t *testing.T) {
 	now := time.Unix(100, 0)
 	timeout := 5 * time.Second
-	progressAt := now.Add(-timeout)
-	if requestStallShouldCancel(now, progressAt, timeout, true, true) {
-		t.Fatal("choked request was cancelled")
+	peer := &PeerConn{wireState: new(peerWire.State)}
+	req := RequestIndex(1)
+	peer.requestIndexes().Requests.Add(req)
+	tor := &Torrent{requestState: map[RequestIndex]requestState{
+		req: {when: now.Add(-timeout), holders: map[*PeerConn]time.Time{peer: now.Add(-timeout)}},
+	}}
+	peer.wireState.RecvChoke()
+	if got := tor.expiredRequestIndexes(peer, now, timeout); len(got) != 0 {
+		t.Fatalf("choked requests expired: %v", got)
 	}
-	if !requestStallShouldCancel(now, progressAt, timeout, true, false) {
-		t.Fatal("stalled unchoked request was not cancelled")
+	peer.wireState.RecvUnchoke()
+	if got := tor.expiredRequestIndexes(peer, now, timeout); len(got) != 1 {
+		t.Fatalf("unchoked stale requests did not expire: %v", got)
 	}
 }
 

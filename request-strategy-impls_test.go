@@ -122,6 +122,58 @@ func TestRequestCandidateLimitSkipsRequestsHeldByOtherPeers(t *testing.T) {
 	}
 }
 
+func TestPeerReacquiresInterestAfterHaveAll(t *testing.T) {
+	cl := newTestingClient(t)
+	tor, new := cl.AddTorrentOpt(AddTorrentOpts{
+		InfoHash: testingTorrentInfoHash,
+		Storage:  &storageClient{},
+	})
+	qt.Assert(t, qt.IsTrue(new))
+	const (
+		pieceLength = 256 << 10
+		numPieces   = 4
+	)
+	qt.Assert(t, qt.IsNil(tor.setInfoUnlocked(&metainfo.Info{
+		Pieces:      make([]byte, numPieces*metainfo.HashSize),
+		PieceLength: pieceLength,
+		Length:      pieceLength * numPieces,
+	})))
+
+	peer := cl.newConnection(nil, newConnectionOpts{network: "test"})
+	peer.setTorrent(tor)
+	peer.wireState.RecvUnchoke()
+	cl.lock()
+	err := peer.peerSentHaveNone()
+	cl.unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tor.cl.lock()
+	for i := 0; i < tor.numPieces(); i++ {
+		tor.pieces[i].priority.Raise(PiecePriorityNormal)
+		tor.updatePiecePriorityNoRequests(i)
+	}
+	tor.cl.unlock()
+
+	desired := peer.getDesiredRequestState()
+	if desired.Interested || len(desired.Requests.requestIndexes) != 0 {
+		t.Fatalf("peer with no pieces became interesting: %+v", desired)
+	}
+	cl.lock()
+	err = peer.onPeerSentHaveAll()
+	cl.unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired = peer.getDesiredRequestState()
+	if !desired.Interested {
+		t.Fatal("peer did not reacquire interest after HaveAll")
+	}
+	if len(desired.Requests.requestIndexes) == 0 {
+		t.Fatal("peer did not produce requests after HaveAll")
+	}
+}
+
 func BenchmarkRequestStrategy(b *testing.B) {
 	cl := newTestingClient(b)
 	storageClient := storageClient{}

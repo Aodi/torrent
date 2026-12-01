@@ -69,3 +69,32 @@ The result is still from a small loopback swarm. Before enabling the watchdog fo
 Breeze, run the 50-leecher production profile with external latency and packet
 loss, then compare 3, 5, and 10-second values. Monitor stall recovery counts and
 duplicate traffic to ensure normal slow peers are not being requeued.
+
+## Per-Request Deadline Revision
+
+Date: 2026-12-01
+
+The watchdog now evaluates each request holder independently instead of resetting
+one connection-wide progress timestamp when any chunk arrives. A timed-out block
+is cancelled without cancelling healthy requests on the same connection. The peer
+then enters a `snubbed` state with an outbound request window of one, and the
+first useful chunk clears that state and restores the normal window.
+
+Requests made while a peer is choking us remain preserved. The deadline resumes
+when the peer unchokes and rearms from the per-request issue times.
+
+Focused tests cover:
+
+- one stale and one fresh request on the same peer;
+- legacy single-holder request state;
+- choke preservation and unchoke expiry;
+- timer cancellation of only the stale request;
+- snub-to-one window and useful-data restoration;
+- peer interest recovery from HaveNone to HaveAll.
+
+A Windows loopback `128 MiB x 50` smoke matrix used five-execution benchmark
+runs with the watchdog enabled and disabled. No request timeout fired in these
+healthy runs, so the matrix does not support a completion-time claim. The change
+targets stalled blocks and heterogeneous peers; the next performance run must
+include latency, loss, or deliberately slow peers that actually exercise the
+deadline path.
