@@ -273,3 +273,33 @@ host active CPU 比例中位数约 **29.36%→35.28%**，并非资源占用处�
 本轮汇总 `docs/performance/libtorrent-startup-20261202.json` 由现有 `summarize.py` 汇总后按三个本轮系列筛选，保留 **23 个尝试**（1 smoke、10 个 A/B 臂、6 个未对齐诊断臂、6 个修正后参考臂）及三个 ledger，包含 manifest、传播与启动指标、代码提交和二进制/分析器摘要；没有手工重写测量值。原始压缩样本与 JSON 位于 devbox `$HOME/breeze-benchmark/results`。
 
 devbox 本轮临时源码、二进制、传输 tar 与每轮 payload 已清理，`runtime/` 为空；没有遗留本轮 peer/容器，未删除其他服务或工具链缓存。仅保留可复用脚本、结果和报告。实现/口径修正/结果分步本地提交，不 push，不改 Agent。另有本机工程外的传输快照 `C:\Users\Admin\tmp-codex-q\startup-20261202.tar`（约 7.5 MB）及首次失败用例 TempDir `C:\Users\Admin\AppData\Local\Temp\TestStartupPickerTransition1790905670`；清理命令被执行策略拒绝，未尝试绕过，二者未加入 Git。
+
+## 2026-12-02：512 MiB 启动策略放大验证
+
+为排除重复内容带来的缓存/哈希同构影响，fixture 升级为 `unique-pieces-v2`：每个 4 MiB piece 由带 piece 索引的 SHAKE-256 确定性生成，写入时对完整 piece 内容做碰撞检查；同场景每轮再次生成的结果与 SHA 一致。512 MiB 共 **128 个内容互异 piece**。连接生命周期增加统一 `drop/retain`，本组两臂都启用 `--drop-mutually-complete-peers`，与 BreezeAgent 当前 `DropMutuallyCompletePeers=true` 的生产行为一致。
+
+正式场景 ID 为 `48d6dd50482a4edc5c2fc9d36dc804e3fd34ec580c29c88416d635f12943940b`：512 MiB、4 MiB piece、1 seed + 50 leecher、环形 fanout 3、每两秒重注入、30 连接/16 槽、seed 12,500,000 B/s、leecher 2,500,000 B/s、下载不限速、host loopback、共同启动/结束、双方保留进程直到结束但回收双方都已完成的连接。两臂 pipeline on、全程 partial off、Endgame/Super Seeding off，只切换 `InitialPickerThreshold=0/4`。超时最终定为 1,800 秒；此前 600 秒预算不足的第一臂已中止且没有终态结果，ledger 作为校准失败保留，不进入三组性能统计。
+
+六臂均使用 SHA-256 `339e0d4ec43a19264ebdc68269656e1dac6ec45cec5cebd02066273490a8a0f1` 的同一 Go 二进制，实现提交 `f2f9afe8`，harness 提交 `594195cc`。双方各 **150/150 成功且全文件 SHA 正确**，正式系列无超时或失败。
+
+| 指标 | 阈值 0 | 阈值 4 | 配对变化中位数 |
+| --- | ---: | ---: | ---: |
+| p25 | 488.10 s | 413.33 s | -16.33% |
+| p50 | 507.39 s | 428.91 s | -15.98% |
+| p75 | 520.23 s | 439.63 s | -15.49% |
+| t90 | 526.31 s | 448.30 s | -14.82% |
+| t100 | 529.06 s | 451.07 s | -14.29% |
+| 单轮 std / Gini | 28.44 s / 0.03059 | 25.68 s / 0.03119 | 尾段均值改善；Gini 未改善 |
+| seed 上传量 | 5.481 GB | 4.676 GB | seed 分发负担同步降低 |
+| leecher 原始上传占比 | 79.59% | 82.59% | 含冗余，不等于有效中继占比 |
+| swarm upload ratio | 1.000520 | 1.000523 | 并非靠明显增加 waste 换速度 |
+
+逐组 t100（关闭 / 开启）：537.23/462.11（-13.98%）、522.61/447.93（-14.29%）、529.06/451.07（-14.75%）。与 128 MiB 的 -24.47% 相比，512 MiB 的比例收敛，说明启动优化没有被文件放大抹掉，但也不能把小文件收益直接按原比例外推。
+
+每轮启动指标 p50 再取三轮中位数：首片 **25.31→15.17 s**，第四片 **62.77→35.48 s**，首次观察到上传 **100.04→22.26 s**。全体已校验字节达到 10%/25%/50%/75%/90% 的中位时间分别为 **205/345/401/462/502 s → 149/259/322/383/423 s**。收益从启动阶段持续到 90% 传播进度，不是只改善首片指标。
+
+50% 检查点的 partial 总数中位数两臂都约 463，说明本轮并非简单靠减少 partial 数量完成；启动 partial 偏好主要改变了形成完整 piece 和开始互传的时间。host active CPU 中位数约 24.13%/25.99%，iowait 约 18.65%/20.20%；两者均未显著恶化，但 iowait 表明 50 路并发写入/校验仍是后续需单独归因的瓶颈，不能全部算作网络调度差异。
+
+**决定**：启动策略在 128 MiB 五组和 512 MiB 三组上均有可重复收益，继续保留为默认关闭的候选；本轮不改变 Agent 默认，也不据此宣称生产提速。下一验收为 1 GiB × 50 至少三组，仍使用互异 piece、生产连接生命周期、同二进制单变量消融；若启动收益进一步收敛，仍可保留，但后续优化重点应转向正常阶段与尾段的 I/O、请求空窗和上传槽归因。
+
+汇总保存在 `docs/performance/libtorrent-startup-512-20261202.json`，包含 1 个 smoke、6 个正式臂与两个系列 ledger；600 秒中止目录没有 `result.json`，因此只作为校准 ledger 保留而不伪造性能值。devbox 临时源码、二进制、传输目录已清理，`runtime/` 为空。本机传输快照 `C:\Users\Admin\tmp-codex-q\startup-512-594195cc.tar` 仍待清理，简单删除命令被执行策略拒绝，未绕过策略。

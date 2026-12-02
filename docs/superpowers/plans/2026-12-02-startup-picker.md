@@ -46,6 +46,6 @@ Files: `benchmark/swarm-peer/main.go`, `benchmark/swarm-reference/{run.py,series
 
 - [x] fixture 升级为 `unique-pieces-v2`：每个 piece 使用带索引 SHAKE-256 确定性生成，写盘时校验完整 piece 内容无碰撞，并将模式写入场景身份。
 - [x] 增加统一 `--drop-mutually-complete-peers`；Go/libtorrent 两臂采用同一完成连接生命周期，512 MiB 使用生产口径 `drop`。
-- [ ] 本机 Python 16 项与 Go benchmark 构建通过；devbox `drop` smoke 后运行 512 MiB×50 三组阈值 0/4 A/B。
-- [ ] 以 p25/p50/p75/t90/t100、启动与传播检查点判断是否保留增益；失败/超时全入分母并保留原始结果。
-- [ ] 中文记录结果与是否进入 1 GiB，清理临时数据并本地提交。
+- [x] 本机 Python 16 项与 Go benchmark 构建通过；devbox `drop` smoke 后运行 512 MiB×50 三组阈值 0/4 A/B。
+- [x] 正式三组双方 150/150 SHA 正确。配对 p25/p50/p75/t90/t100 分别 -16.33%/-15.98%/-15.49%/-14.82%/-14.29%，启动与传播检查点同步改善。最初 600 秒校准臂因预算不足中止，ledger 保留但不进入统计。
+- [x] 中文记录结果并决定进入 1 GiB 三组验收；清理 devbox runtime，本地提交结果 JSON 与报告。
