@@ -330,4 +330,4 @@ host active CPU 中位数约 21.66%/22.67%，iowait 约 23.00%/28.14%。开启�
 
 **决定**：启动期 picker 在 128 MiB/512 MiB/1 GiB 三个规模上均有可重复收益，已满足进入 Agent 全栈候选验证的性能前置条件；仍保持默认关闭，先不改生产默认。下一阶段应在 BreezeAgent + Hub/Challenger 实际路径中做单变量全栈 A/B，确认启动、分发和完成时间收益未被 tracker、容器和 finalize 固定开销吞掉；在大文件内容生产化、RTT/丢包与默认策略确认前，不宣布生产已完成。
 
-汇总保存在 `docs/performance/libtorrent-startup-1g-20261202.json`，包含 6 个正式臂、系列 ledger、manifest、传播/启动指标。devbox 的临时源码、二进制和每轮传输目录已清理，`runtime/` 为空。
+汇总保存在 `docs/performance/libtorrent-startup-1g-20261202.json`，包含 6 个正式臂、系列 ledger、manifest、传播/启动指标。devbox 的临时源码、二进制和每轮传输目录已清理，`runtime/` 为空。本机传输快照 `C:\Users\Admin\tmp-codex-q\startup-1g-174616de.tar` 因执行策略拒绝删除而保留，未加入 Git。
