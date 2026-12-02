@@ -2,9 +2,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import summarize, compact, sample_lines, invalidate
+from run import summarize, compact, sample_lines, invalidate, lt_worker
 from compare import compare, median_ratios
 from summarize import summarize as summarize_archive
 from analyze import analyze, startup_metrics
@@ -12,6 +13,19 @@ from series import main as run_series
 
 
 class ResultsTest(unittest.TestCase):
+    def test_reference_explicitly_retains_completed_connections(self):
+        settings = {}
+        def capture(values):
+            settings.update(values)
+            raise RuntimeError("settings captured")
+        config = {"control": ".", "index": 0, "port": 43100, "upload_bps": 1,
+                  "download_bps": 0, "slots": 16, "connections": 30}
+        with patch.dict("sys.modules", {"libtorrent": SimpleNamespace(session=capture)}), \
+             patch("run.read_json", return_value=config), \
+             self.assertRaisesRegex(RuntimeError, "settings captured"):
+            lt_worker(Path("unused"))
+        self.assertFalse(settings["close_redundant_connections"])
+
     def peer(self, index, seconds=1):
         return {"peer_index": index, "completion_seconds": seconds, "error": ""}
 

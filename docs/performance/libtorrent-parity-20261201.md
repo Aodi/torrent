@@ -184,3 +184,92 @@ partial 确实收敛，中后段传播有所改善，但最早 10% 没有改善�
 **决定**：保留默认关闭的实验开关用于后续消融，不升级成默认修复；本轮不进入 512 MiB 或 1 GiB 长测。下一项先验证 libtorrent 的启动期 picker：少量完整 piece 前尽快形成可服务分片，之后恢复 rarest-first；将它与全程 partial 优先分开，且必须同时观察首片、首次上传、p25 和尾段。随后再考虑速率感知整片 affinity 与 partial 字节/连接软预算，不能把本轮差异称为 libtorrent 完整实现缺陷的全部修复。
 
 结果汇总 `docs/performance/libtorrent-partial-20261202.json` 由脚本生成，包含十个正式臂、一个独立 smoke、系列 ledger、传播与启动指标，另存分析器摘要；原始归档保留在 devbox。所有 payload 和本轮临时源码/二进制已删除，`runtime/` 再次为空，无本轮遗留进程。未改 Agent、未 push；本次不重跑 libtorrent，因此不声称缩小到某个新的 parity 比例。
+
+## 2026-12-02：启动期 picker 独立消融
+
+实现提交 `f2f9afe8`，基于 `150b2981`。`ClientConfig.InitialPickerThreshold` 默认为 0，非正值不启用；实验取 4。每个 torrent 已校验完整片少于阈值时，非 readahead 的候选和最终堆优先 partial，新片使用已有每 torrent 随机偏好，暂不按稀缺度排序。达到阈值恢复原逻辑，完整片丢失跌回阈值以下也会重新进入。与上一节全程 `PreferPartialPieces` 是独立实验，本轮该开关关闭。
+
+真实 availability 单独保留，不用清零实际副本计数来伪造随机选择。跨阈值只刷新本 torrent 已登记的排序 key，兼容存储初始化尚未登记全部 piece 的时机；共享树用确定的单项 availability rank 比较，避免两两比较条件导致非传递排序。最终堆仍先处理 urgency、请求归属、free/steal 及 webseed 分支。
+
+partial 除 dirty 块外，还包含已有 TCP 请求；按片计数唯一在途块，不扫描整个 request map。重复 holder 不重复计数，最后 holder 取消或断连才释放。实际收块路径在写入前已置 dirty，因此写入等待不遗漏；下载全部块、校验队列与失败重试仍沿用现有生命周期。该计数也在正常阶段维护，以支持重新进入启动期。
+
+参考本地 RC_2_1 `peer_connection.cpp:915` 与 `piece_picker.cpp:2018`：启动阶段启用 partial、但不启用 rarest-first；partial 的“稀缺度/完成度”排序只在另一个 rarest-first 分支执行，不应误套进启动分支。我们复用稳定随机排列，libtorrent 新片分支使用随机扫描起点，启动 partial 遍历顺序也不完全相同；本轮对齐的是启动策略，不是逐行移植，更没有同时移植 whole-piece、partial 压力预算或 choker。devbox libtorrent **2.0.8.0** 的实际默认 `initial_picker_threshold=4`、`prioritize_partial_pieces=false`、`whole_pieces_threshold=20` 已核实并写入 manifest。
+
+### 正确性验证
+
+Windows `go test -p=1 . ./internal/peer-wire ./internal/request-strategy ./benchmark/swarm-peer -count=1 -timeout=180s` 通过（root 30.663s）；新增/相关排序回归连续五轮通过，Python 契约 13 项通过，`go vet -composites=false . ./benchmark/swarm-peer` 通过。新增配置前启动回归编译失败；测试构造的 active conn / message writer 初始化错误修正后重跑，不计为产品问题。
+
+Linux Go 1.27.4 focused race 三轮通过，覆盖 startup/partial、候选偏好及部分已有恢复回归；Python 13 项通过。16 MiB×4 smoke 全部完成且 SHA 正确。核心回归覆盖启动到正常及反向切换、真实 availability 保留、重复/最后 holder、取消/断连、无 partial 来源回退、urgency/readahead/ownership；未用单测通过代替吞吐收益。
+
+### 五组启动期 A/B
+
+场景为 128 MiB×50、4 MiB piece、1 seed、ring fanout 3/两秒重注入、每 peer 30 连接/16 槽、seed 上传 12,500,000 B/s、leecher 上传 2,500,000 B/s、下载不限速、host loopback 无整形、Go 每进程 GOMAXPROCS=1。两臂 pipeline on、全程 partial off，Endgame/Super Seeding off，choker round-robin；只切换启动阈值 0/4。共同启动/结束、完成后继续中继、结束后 SHA 与旧统一 runner 一致。临时下载目录每轮自动清理。
+
+执行：`series.py --name startup-20261202 --pairs 5 --left go --right go --right-initial-picker-threshold 4 -- --go-peer <binary> --go <toolchain> --pipeline`。十臂均使用 SHA-256 `926a4a2422d0bedfcd6ca20cf920a9cef41d38a4a99a38cd3c66981c1f169baf` 的同一二进制、场景 ID `04f96941ae2c8f520c86838be4cbf1168fff73e25100568545293f4b21ac33be`。归档名为 devbox `$HOME/breeze-benchmark/results/startup-20261202-{left,right}-{01..05}`。
+
+双方各 **250/250 成功且 SHA 正确**，五组 t100 全部改善。表中时间为各臂五轮中位数，变化为每组 right/left 比例的中位数，两者不是同一种统计量。
+
+| 指标 | 阈值 0 | 阈值 4 | 配对变化中位数 |
+| --- | ---: | ---: | ---: |
+| p25 | 84.60 s | 69.81 s | -17.08% |
+| p50 | 93.04 s | 72.11 s | -22.56% |
+| p75 | 101.55 s | 77.04 s | -24.13% |
+| t90 | 105.00 s | 81.01 s | -22.85% |
+| t100 | 108.67 s | 81.91 s | -24.47% |
+| 单轮 std / Gini | 12.03 s / 0.07384 | 5.07 s / 0.03821 | 离散度同步降低 |
+| leecher 原始上传占比 | 80.27% | 84.75% | 含冗余，不等于精确有效中继 |
+| swarm upload ratio | 1.000061 | 1.000071 | 浪费都很低，并非靠降低重复 payload 提速 |
+
+逐组 t100（关闭 → 开启）：108.67→82.08、109.56→85.33、107.25→78.09、108.91→80.16、106.78→81.91 秒。五组完成时间中位数之外仍保留所有尝试与每组配对比例；不将五组正向说成已证明统计显著性或生产收益。
+
+每轮启动指标 p50 再取五轮中位数，所有预期 leecher 都有观测：首个已校验 piece **28.32→11.16 s**，第四个 **52.56→19.22 s**，首次观察到 payload 上传 **43.61→12.14 s**。采样约一秒分辨率；首次原始 payload 不冒充首次有效中继块。全体已校验字节进度达到 10%/25%/50%/75%/90% 的时间分别为 **44/64/80/94/102 s → 19/41/58/70/76 s**。
+
+这轮改进不仅出现在尾部，启动和 p25 也改善，且完成前 leecher 上传量中位数约 **4.38→5.26 GB**（十进制、同共同窗口、原始 payload）。证据支持更早形成 leecher 交换能力，不只是 seed 少传或减少浪费；但尚未逐块标记有效中继来源，不能给出精确因果份额。本轮验证的是启动期组合策略，未拆分“忽略稀缺度”“partial 优先”“在途 partial 识别”各自的贡献。
+
+host active CPU 比例中位数约 **29.36%→35.28%**，并非资源占用处处下降；较高瞬时利用率与更早并行传输相容，但没有单 peer 锁/读写等待的直接归因，不据此排除 CPU 或 I/O 瓶颈。正常阶段仍沿用原排序，这不是全程 partial 收敛或大文件效率已经解决的证明。
+
+### 参考对照的口径修正
+
+先运行的 `startup-parity-20261202` 三组双方各 150/150 正确：Go / libtorrent 的 p50 中位数为 70.11 / 77.52 s，t100 为 90.30 / 82.78 s；逐组 t100 为 84.59/83.22、91.67/82.15、90.30/82.78 s。Go 首片更早、p50 更低，但尾部波动较大，不能用第一组接近就声称追平，也不能用五组 A/B 中 81.91 s 的中位数替换这三组的 Go 数据。
+
+复核发现：Go benchmark 固定 `DropMutuallyCompletePeers=false`，参考库此前沿用 `close_redundant_connections=true` 默认值。二者对已完成 peer 连接的回收策略不同；BreezeAgent `internal/torrent/manager.go` 当前生产设置反而是 true。**完成 peer 留在进程中继续中继，不等于必须保留双方都已完成的连接。** 原三组仅保留为诊断，不当成严格对齐后的纯库差距；也没有证据认定该项就是尾部慢的根因。
+
+本地 harness 修正提交 `7836e26b` 让 libtorrent 明确设置 false，与 Go 基准一致；两臂生效设置进入 manifest，并新增场景字段 `completed_peer_connections=retain`，旧场景结果不混入新组。Go 二进制及启动策略不变、不重调连接/槽位/限速，不改 Agent。新增 Python 契约检查参考 worker 真实 session 入参，Windows/Linux 14 项通过。修正后单独以 `startup-retain-parity-20261202` 重跑三组；生产回收策略 true 的场景仍需另行验证。
+
+五组启动 A/B 的两臂从始至终均为 false，内部对照仍然成立；新增身份字段只是阻止未来把两种连接生命周期混成同一场景，不重写已有归档。
+
+### 修正后的 libtorrent 对照
+
+`startup-retain-parity-20261202` 三组交替运行，双方各 **150/150 完成且 SHA 正确**。新场景 ID 为 `331f5b3051c597825260cad70e04b90d8c0791d6c804f347a83acd45a8299f8e`，双方明确保留已完成连接，Go 仍使用原二进制。除这项连接生命周期对齐，choker、whole-piece、内部 Endgame 和队列/缓冲算法仍属于被比较实现，不能称为所有内部算法一致的实验；Go 的 Endgame/Super Seeding 继续关闭。
+
+执行：`series.py --name startup-retain-parity-20261202 --pairs 3 --left go --right libtorrent -- --go-peer <binary> --go <toolchain> --pipeline --initial-picker-threshold 4`。CLI 的 pipeline/启动阈值只配置 Go，libtorrent 的实际阈值 4 来自自身默认，生效设置见 manifest。
+
+下表仍分别报告各臂中位数与逐组 Go/LT 比例中位数；正号表示 Go 耗时更多，负号表示 Go 更快。
+
+| 指标 | Go 启动策略 | libtorrent 2.0.8 | 配对 Go 相对 LT |
+| --- | ---: | ---: | ---: |
+| p25 | 65.50 s | 75.90 s | -11.20% |
+| p50 | 71.38 s | 80.36 s | -11.41% |
+| p75 | 79.22 s | 83.35 s | -5.33% |
+| t90 | 85.86 s | 84.74 s | +0.87% |
+| t100 | 90.24 s | 87.76 s | +2.71% |
+| 单轮 std / Gini | 9.61 s / 0.07561 | 6.01 s / 0.04105 | Go 尾部离散度仍较高 |
+| leecher 原始上传占比 | 83.19% | 85.76% | 不能当成精确有效中继 |
+| swarm upload ratio | 1.000083 | 1.014209 | Go 额外 payload 更低 |
+
+逐组 t100（Go / LT）：81.43/84.88（-4.07%）、92.15/87.76（+5.00%）、90.24/87.86（+2.71%）。第二组精确比例约 +4.997%，与 5% 边界的距离远小于采样/轮次波动，不能靠小数位宣布严格门禁通过。Go 没有因这次对齐改变代码或配置，重跑中的 Go 波动不能归因于参考库设置修正。
+
+启动指标 p50 的三轮中位数：首片 **11.14 / 13.21 s**、第四片 **19.24 / 23.32 s**、首次观察到上传 **11.14 / 14.22 s**（Go / LT）。但全体已校验进度 10%/25%/50%/75%/90% 到达时间为 **19/40/58/71/80 s / 23/33/49/65/76 s**：Go 最早一段较快，之后的传播进度仍落后。不能只看首片或 p50 就说整体分发已更高效，也不能据此直接判定 partial、choker 或 I/O 为根因。
+
+主机 active CPU 比例中位数为 **32.92% / 25.29%**；这不是隔离后的每库 CPU 成本，但至少不支持“CPU 效率也已持平”的结论。当前改进解决了重要的启动延迟，正常阶段和尾部还需要归因。
+
+### 决定与下一步
+
+1. 保留独立 opt-in 的启动策略；五组受控 A/B 有一致收益，首片/首上传/p25 同步改善，不再只是单测或单轮 t100 的推测。**不改变 BreezeAgent 默认，也不声称生产已提速。**
+2. 修正口径后三组完成时间接近 libtorrent，配对 t100 中位差约 +2.71%；样本只有三组、尾部仍波动、CPU 忙碌比例更高，尚不是完整 parity 验收。未对齐的原三组保留为诊断，不与新组混算。
+3. 下一阶段先升级为各 piece 内容互异的 fixture，并明确双方连接回收策略（生产 Agent 为 true），用新场景身份验证 512 MiB×50 三组，再进入 1 GiB×50 至少三组。启动窗口在 4 MiB piece 下仅 16 MiB，不能把本轮 -24.47% 直接外推到大文件。
+4. 继续记录正常阶段的片完成/请求年龄/空窗与慢 peer 邻居、hash/读写等待，优先解释为何 25%–90% 聚合进度仍落后，再分别消融速率感知 whole-piece 与 partial 软预算。当前 50% 检查点，启动 A/B 的 partial 中位数反而为 282→361；不能把减少 partial 数量当成唯一目标。Endgame 可在确认最后少量块等待主导尾部时单独验证，不与多个策略同时开启。
+
+本轮汇总 `docs/performance/libtorrent-startup-20261202.json` 由现有 `summarize.py` 汇总后按三个本轮系列筛选，保留 **23 个尝试**（1 smoke、10 个 A/B 臂、6 个未对齐诊断臂、6 个修正后参考臂）及三个 ledger，包含 manifest、传播与启动指标、代码提交和二进制/分析器摘要；没有手工重写测量值。原始压缩样本与 JSON 位于 devbox `$HOME/breeze-benchmark/results`。
+
+devbox 本轮临时源码、二进制、传输 tar 与每轮 payload 已清理，`runtime/` 为空；没有遗留本轮 peer/容器，未删除其他服务或工具链缓存。仅保留可复用脚本、结果和报告。实现/口径修正/结果分步本地提交，不 push，不改 Agent。另有本机工程外的传输快照 `C:\Users\Admin\tmp-codex-q\startup-20261202.tar`（约 7.5 MB）及首次失败用例 TempDir `C:\Users\Admin\AppData\Local\Temp\TestStartupPickerTransition1790905670`；清理命令被执行策略拒绝，未尝试绕过，二者未加入 Git。

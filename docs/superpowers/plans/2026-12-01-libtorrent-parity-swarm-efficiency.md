@@ -10,7 +10,7 @@
 - [x] `benchmark/swarm-peer`、`swarm-reference/run.py` 与 `series.py` 增加独立开关与 manifest 记录；同一二进制两臂均 pipeline on，只切 partial 优先。
 - [x] 本机相关包、Python 契约及 Linux focused race 通过后，devbox 运行 128 MiB×50 五组交替 A/B。双方 250/250 正确，配对 p50 -4.32%、t90 -5.75%、t100 -7.30%，但仅三组更快，p25 +6.13%。
 - [x] 中文记录结果和下一步；非稳定负向故保留默认关闭的消融开关，不判为稳定收益、不进入 512 MiB。清理本轮快照、二进制与 payload，不 push；原始结果与离线 startup 指标保留。
-- [ ] 下一小步参考 `peer_connection.cpp::picker_options` 的启动期（本地源码默认完整 piece 少于 4）与后续 rarest-first 切换，先设计独立消融；不与全程 partial、whole-piece、软预算同时改。关注首片/首次上传和 p25，不只 t100。
+- [x] 启动期 picker 已独立实现并完成五组 A/B，首片/首次上传/p25 与尾部均改善；libtorrent 连接回收口径修正后另跑三组。详见 `2026-12-02-startup-picker.md` 与报告最新章节，保持 opt-in；512 MiB/1 GiB 与生产 parity 仍未验收。
 
 ## 2026-12-01 执行修订（优先于下面的旧步骤）
 
