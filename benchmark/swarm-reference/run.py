@@ -139,6 +139,7 @@ def lt_worker(config):
     settings = {"enable_dht": False, "enable_lsd": False, "enable_upnp": False,
                 "enable_natpmp": False, "enable_incoming_utp": False, "enable_outgoing_utp": False,
                 "allow_multiple_connections_per_ip": True, "ignore_limits_on_local_network": False,
+                "close_redundant_connections": False,
                 "listen_interfaces": f'127.0.0.1:{c["port"]}', "upload_rate_limit": c["upload_bps"],
                 "download_rate_limit": c["download_bps"], "unchoke_slots_limit": c["slots"],
                 "connections_limit": c["connections"], "connection_speed": 8}
@@ -257,7 +258,8 @@ def run(args):
                     "leecher_upload_bps": args.leecher_upload_bps,
                     "leecher_download_bps": args.leecher_download_bps,
                     "network": os.environ.get("SWARM_NETWORK", "host-loopback-unshaped"), "storage_device": os.stat(root).st_dev,
-                    "completion_policy": "relay-until-common-stop", "poll_millis": 20,
+                    "completion_policy": "relay-until-common-stop", "completed_peer_connections": "retain",
+                    "poll_millis": 20,
                     "timeout_seconds": args.timeout, "start_policy": "all-ready-barrier"}
         identity = hashlib.sha256(json.dumps(scenario, sort_keys=True).encode()).hexdigest()
         manifest = {"scenario_id": identity, "scenario": scenario, "client": args.client,
@@ -269,13 +271,16 @@ def run(args):
                     "gomaxprocs": 1, "cpu_count": os.cpu_count(), "start_unix_ns": time.time_ns()}
         if args.client == "libtorrent":
             defaults = lt.default_settings()
+            # Match Go's DropMutuallyCompletePeers=false; completed peers still relay.
+            defaults["close_redundant_connections"] = False
             manifest["effective_engine_options"] = {k: defaults[k] for k in (
                 "unchoke_interval", "optimistic_unchoke_interval", "num_optimistic_unchoke_slots",
                 "choking_algorithm", "seed_choking_algorithm", "request_timeout", "piece_timeout",
                 "whole_pieces_threshold", "max_out_request_queue", "initial_picker_threshold",
-                "prioritize_partial_pieces")}
+                "prioritize_partial_pieces", "close_redundant_connections")}
         else:
             manifest["effective_engine_options"] = {"upload_choker": args.mode,
+                "drop_mutually_complete_peers": False,
                 "round_seconds": 1, "optimistic_slots": 2, "piece_quota": 4,
                 "request_pipeline": args.pipeline, "prefer_partial": args.prefer_partial,
                 "initial_picker_threshold": args.initial_picker_threshold, "request_stall_seconds": args.stall_seconds,

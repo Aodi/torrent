@@ -50,6 +50,8 @@ SWARM_DELAY_MS=25 SWARM_LOSS_PCT=0 bash benchmark/swarm-reference/linux-netns.sh
 
 ## 数据与判据
 
+完成 peer 的进程仍留在 swarm 中，不等于必须保留 seed↔seed 的无用连接。当前机制基准明确选择双方都保留：Go `DropMutuallyCompletePeers=false`、libtorrent `close_redundant_connections=false`，并将 `completed_peer_connections=retain` 纳入场景身份。此前参考库使用默认 true 的归档仅作诊断，不能和修正后混成同一组。该条件不是 BreezeAgent 的生产默认（Agent 为 true）；生产口径验证应另行对齐双方回收策略并使用新场景身份，不能只改一臂后沿用旧结果。
+
 每次独立归档 `manifest.json`（场景身份、binding/Go 版本、实际二进制摘要与 build info）、每 peer 配置、ready/complete/final、每秒 samples、主机 `/proc` 采样、日志与 `result.json`。同名归档拒绝覆盖；退出时只删除 `mkdtemp` 创建的运行目录，不删除历史结果。缺失/重复/异常 peer、超时与 SHA 错误都进入分母；有失败则百分位为 null，比较器拒绝给性能比例。启动失败也保留尝试记录。
 
 `p25/p50/p75/t90/t100` 使用所有预期 leecher 的完成时刻，nearest-rank；失败时不取成功子集的 t100。报告总体 std/Gini。完成由 20 ms 检查发现，父进程每 200 ms 判定共同结束，最终快照另记实际 elapsed；共同结束后单独 SHA 的耗时不计入完成时刻。`run_elapsed_seconds` 含 SHA/收尾，`cutoff_seconds` 表示发出共同结束信号的时间。
