@@ -80,7 +80,7 @@ func collectSwarmCompletion(seeds, torrents []*Torrent, pieces int, start time.T
 			stats := t.Stats()
 			s.LeecherUploadBytes += stats.BytesWrittenData.Int64()
 			s.UsefulBytes += stats.BytesReadUsefulData.Int64()
-			t.cl.rLock()
+			t.rLockDomain()
 			for i := range t.pieces {
 				p := t.piece(i)
 				if !p.completion().Complete && p.numDirtyChunks() > 0 {
@@ -99,7 +99,7 @@ func collectSwarmCompletion(seeds, torrents []*Torrent, pieces int, start time.T
 					s.Requests += p.wireState.NumRequests()
 				}
 			}
-			t.cl.rUnlock()
+			t.rUnlockDomain()
 		}
 		coverage = append(coverage, s)
 	}

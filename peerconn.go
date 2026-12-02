@@ -2160,9 +2160,8 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 		}
 	} else {
 		cn.t.requestState[r] = requestState{
-			peer:    weak.Make(cn),
-			when:    now,
-			holders: map[*PeerConn]time.Time{cn: now},
+			peer: weak.Make(cn),
+			when: now,
 		}
 	}
 	ppReq := cn.t.requestIndexToRequest(r)

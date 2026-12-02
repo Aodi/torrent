@@ -65,8 +65,8 @@ func (me *superSeedingState) takeAvailable() (pieceIndex, bool) {
 
 // SuperSeeding returns whether initial/super seeding is enabled for this Torrent.
 func (t *Torrent) SuperSeeding() bool {
-	t.cl.rLock()
-	defer t.cl.rUnlock()
+	t.rLockDomain()
+	defer t.rUnlockDomain()
 	return t.superSeeding
 }
 
@@ -378,6 +378,8 @@ func (t *Torrent) scheduleSuperSeedLeaseTimerLocked(now time.Time) {
 		state.timer.Stop()
 		state.timer = nil
 	}
+	// Invalidate callbacks that have already fired, even if no replacement is needed.
+	state.timerGen++
 	leaseTimeout := t.superSeedingConfig.normalized().LeaseTimeout
 	var earliest time.Time
 	for piece, conn := range state.assignments {
@@ -390,10 +392,23 @@ func (t *Torrent) scheduleSuperSeedLeaseTimerLocked(now time.Time) {
 			earliest = expiry
 		}
 	}
+	// A lease can expire on every peer at once. With no assignments remaining, the
+	// cooldown itself must wake the allocator; no peer event is guaranteed to arrive.
+	if !state.available.IsEmpty() {
+		for conn := range t.conns {
+			if conn.closed.IsSet() || conn.wireState == nil ||
+				len(conn.superSeedPieces) >= t.superSeedingConfig.normalized().PiecesPerPeer {
+				continue
+			}
+			expiry := conn.superSeedLeaseBlockedUntil
+			if expiry.After(now) && (earliest.IsZero() || expiry.Before(earliest)) {
+				earliest = expiry
+			}
+		}
+	}
 	if earliest.IsZero() {
 		return
 	}
-	state.timerGen++
 	generation := state.timerGen
 	delay := max(earliest.Sub(now), time.Millisecond)
 	state.timer = time.AfterFunc(delay, func() {
@@ -410,7 +425,6 @@ func (t *Torrent) superSeedLeaseTimerFired(generation uint64) {
 	t.superSeedingState.timer = nil
 	now := time.Now()
 	leaseTimeout := t.superSeedingConfig.normalized().LeaseTimeout
-	expired := false
 	for piece, conn := range t.superSeedingState.assignments {
 		assignedAt, ok := conn.superSeedPieces[piece]
 		if !ok || now.Sub(assignedAt) < leaseTimeout {
@@ -418,11 +432,9 @@ func (t *Torrent) superSeedLeaseTimerFired(generation uint64) {
 		}
 		conn.superSeedLeaseBlockedUntil = now.Add(leaseTimeout)
 		t.releaseSuperSeedAssignmentLocked(conn, piece, true)
-		expired = true
 	}
-	if expired {
-		t.rebalanceSuperSeedingLocked(now)
-	}
+	// Also rebalance on cooldown-only wakeups, when no assignment has expired.
+	t.rebalanceSuperSeedingLocked(now)
 	t.scheduleSuperSeedLeaseTimerLocked(now)
 }
 
