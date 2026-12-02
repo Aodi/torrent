@@ -1,5 +1,17 @@
 # 少 seed、多 leecher 对照
 
+## 启动期 picker 消融
+
+`--initial-picker-threshold 4` 仅配置 Go：完整片少于 4 时优先已有 partial（含在途 TCP 请求），新片按随机偏好而非稀缺度选择；达到阈值恢复原排序。默认 0，不与 `--prefer-partial` 合并开启。独立五组 A/B：
+
+```bash
+python3 benchmark/swarm-reference/series.py --name startup --pairs 5 \
+  --left go --right go --right-initial-picker-threshold 4 -- \
+  --go-peer "$LAB/swarm-peer" --go "$GO" --pipeline
+```
+
+当前 Go 与 libtorrent 对照时，公共参数可传 `--initial-picker-threshold 4 --pipeline`；这两个参数仅作用于 Go。libtorrent 仍使用自身默认值，真实 `initial_picker_threshold` / `prioritize_partial_pieces` 记在 manifest 的 `effective_engine_options`，不能把 `treatment` 的 Go 参数误当成 libtorrent 生效配置。两库的启动 partial 内部排序并非逐行复刻，本轮也不移植整片 affinity。
+
 目标是解释热门种子的二次分发。`run.py` 为两库使用同一 v1 fixture、独立进程、启动屏障、环形候选图（每个 leecher 连接 seed，再连接后面 fanout 个 leecher，每两秒重注入）、连接/槽位/角色限速和共同结束信号。完成的 leecher 留下中继；SHA-256 在传输截止后执行。
 
 此目录是库机制测试，不包括 BreezeHub、Chihaya、Agent finalize。产品路径仍用 BreezeAgent 的 `benchmark/swarm-lab`。参考 binding 固定使用 devbox 已安装的 libtorrent **2.0.8.0**；源码阅读另用 `D:\project\libtorrent` 的 RC_2_1，不混称同版本实测。

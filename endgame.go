@@ -111,6 +111,7 @@ func (t *Torrent) removeRequestHolder(req RequestIndex, peer *PeerConn) {
 			panic("only one peer should own the request")
 		}
 		delete(t.requestState, req)
+		t.updateStartupPieceRequests(req, -1)
 		return
 	}
 	if _, ok := state.holders[peer]; !ok {
@@ -119,6 +120,7 @@ func (t *Torrent) removeRequestHolder(req RequestIndex, peer *PeerConn) {
 	delete(state.holders, peer)
 	if len(state.holders) == 0 {
 		delete(t.requestState, req)
+		t.updateStartupPieceRequests(req, -1)
 		return
 	}
 	if state.peer.Value() == peer {

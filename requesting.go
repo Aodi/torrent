@@ -32,6 +32,10 @@ func (t *Torrent) requestStrategyPieceOrderState(i int) requestStrategy.PieceReq
 	}
 	if state.Priority != PiecePriorityReadahead {
 		state.RequestOrder = t.pieceRequestOrder[i]
+		if t.startupPickerActive() {
+			state.IgnoreRarity = true
+			state.Partial = state.Partial || t.startupPieceRequests[i] != 0
+		}
 	}
 	return state
 }
@@ -171,12 +175,12 @@ func (p *desiredPeerRequests) lessByValue(leftRequest, rightRequest RequestIndex
 	} else {
 		// Keep partials selected by the candidate tree ahead of fresh pieces, without
 		// disturbing request ownership or sequential reader requests.
-		if p.peer.cl.config.PreferPartialPieces && priority != PiecePriorityReadahead {
+		if (p.peer.cl.config.PreferPartialPieces || leftPiece.IgnoreRarity) && priority != PiecePriorityReadahead {
 			ml = ml.Bool(rightPiece.Partial, leftPiece.Partial)
 		}
 		ml = ml.Compare(
-			leftPiece.Availability,
-			rightPiece.Availability)
+			leftPiece.AvailabilityRank(),
+			rightPiece.AvailabilityRank())
 		if priority == PiecePriorityReadahead {
 			// TODO: For readahead in particular, it would be even better to consider distance from the
 			// reader position so that reads earlier in a torrent don't starve reads later in the

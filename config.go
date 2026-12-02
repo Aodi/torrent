@@ -173,6 +173,10 @@ type ClientConfig struct {
 	// pieces in the final request heap. It preserves request ownership, readahead order, and
 	// webseed coordination. Disabled by default; this is not a partial-piece limit.
 	PreferPartialPieces bool
+	// InitialPickerThreshold enables random fresh-piece selection and partial completion
+	// preference while a torrent has fewer verified pieces than this count. Non-positive
+	// values disable it. Readahead and final-heap request ownership remain unchanged.
+	InitialPickerThreshold int
 	// RequestStallTimeout cancels all outstanding requests from a peer after it has made no useful
 	// download progress for this duration. This releases request ownership so another peer can
 	// serve the blocks. Zero disables the watchdog for compatibility.

@@ -263,7 +263,8 @@ def run(args):
         manifest = {"scenario_id": identity, "scenario": scenario, "client": args.client,
                     "reference_version": lt.version, "python": sys.version,
                     "runner_sha256": digest(__file__),
-                    "treatment": {"pipeline": args.pipeline, "prefer_partial": args.prefer_partial, "choker_mode": args.mode,
+                    "treatment": {"pipeline": args.pipeline, "prefer_partial": args.prefer_partial,
+                                  "initial_picker_threshold": args.initial_picker_threshold, "choker_mode": args.mode,
                                   "stall_seconds": args.stall_seconds, "steal_grace_millis": args.steal_grace_millis},
                     "gomaxprocs": 1, "cpu_count": os.cpu_count(), "start_unix_ns": time.time_ns()}
         if args.client == "libtorrent":
@@ -271,11 +272,13 @@ def run(args):
             manifest["effective_engine_options"] = {k: defaults[k] for k in (
                 "unchoke_interval", "optimistic_unchoke_interval", "num_optimistic_unchoke_slots",
                 "choking_algorithm", "seed_choking_algorithm", "request_timeout", "piece_timeout",
-                "whole_pieces_threshold", "max_out_request_queue")}
+                "whole_pieces_threshold", "max_out_request_queue", "initial_picker_threshold",
+                "prioritize_partial_pieces")}
         else:
             manifest["effective_engine_options"] = {"upload_choker": args.mode,
                 "round_seconds": 1, "optimistic_slots": 2, "piece_quota": 4,
-                "request_pipeline": args.pipeline, "prefer_partial": args.prefer_partial, "request_stall_seconds": args.stall_seconds,
+                "request_pipeline": args.pipeline, "prefer_partial": args.prefer_partial,
+                "initial_picker_threshold": args.initial_picker_threshold, "request_stall_seconds": args.stall_seconds,
                 "pipeline_min": 2, "pipeline_max": 64, "pipeline_queue_seconds": 2}
         write_json(archive / "manifest.json", manifest)
         if os.environ.get("SWARM_NETEM_CALIBRATION"):
@@ -294,7 +297,8 @@ def run(args):
                       "download_bps": 0 if idx == 0 else args.leecher_download_bps,
                       "connections": args.connections, "slots": args.slots,
                       "torrent": str(torrent), "data": str(data), "control": str(root), "targets": targets,
-                      "pipeline": args.pipeline, "prefer_partial": args.prefer_partial, "choker_mode": args.mode,
+                      "pipeline": args.pipeline, "prefer_partial": args.prefer_partial,
+                      "initial_picker_threshold": args.initial_picker_threshold, "choker_mode": args.mode,
                       "stall_seconds": args.stall_seconds, "steal_grace_millis": args.steal_grace_millis}
             path = root / f"config-{idx}.json"
             write_json(path, config)
@@ -412,6 +416,7 @@ def main():
     p.add_argument("--timeout", type=float, default=240)
     p.add_argument("--pipeline", action="store_true")
     p.add_argument("--prefer-partial", action="store_true", help="Go-only final-heap partial preference")
+    p.add_argument("--initial-picker-threshold", type=int, default=0, help="Go-only random/partial startup below this verified piece count")
     p.add_argument("--mode", choices=("round-robin", "role-aware"), default="round-robin")
     p.add_argument("--stall-seconds", type=int, default=10)
     p.add_argument("--steal-grace-millis", type=int, default=0)

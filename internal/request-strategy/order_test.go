@@ -54,6 +54,21 @@ func TestPiecePreferencePreservesUrgencyAndRarity(t *testing.T) {
 
 func (in testInput) Torrent(metainfo.Hash) Torrent { return in.t }
 
+func TestStartupAvailabilityRankIsTransitive(t *testing.T) {
+	// Shared storage can interleave torrents in different picker phases.
+	items := []PieceRequestOrderItem{
+		{Key: PieceRequestOrderKey{Index: 0}, State: PieceRequestOrderState{Priority: types.PiecePriorityNormal, Availability: 9, IgnoreRarity: true}},
+		{Key: PieceRequestOrderKey{Index: 1}, State: PieceRequestOrderState{Priority: types.PiecePriorityNormal, Availability: 1}},
+		{Key: PieceRequestOrderKey{Index: 2}, State: PieceRequestOrderState{Priority: types.PiecePriorityNormal, Availability: 2}},
+	}
+	if !items[0].Less(&items[1]) || !items[1].Less(&items[2]) || !items[0].Less(&items[2]) {
+		t.Fatal("mixed startup/normal phases lost total order")
+	}
+	if items[0].State.Availability != 9 {
+		t.Fatal("actual availability changed")
+	}
+}
+
 func (testInput) Capacity() (int64, bool) { return 0, false }
 
 func (testInput) MaxUnverifiedBytes() int64 { return 0 }

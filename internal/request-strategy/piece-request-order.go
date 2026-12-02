@@ -44,6 +44,15 @@ type PieceRequestOrderState struct {
 	RequestOrder int
 	Priority     piecePriority
 	Partial      bool
+	IgnoreRarity bool
+}
+
+// AvailabilityRank preserves the actual availability while allowing random startup picks.
+func (s PieceRequestOrderState) AvailabilityRank() int {
+	if s.IgnoreRarity {
+		return 0
+	}
+	return s.Availability
 }
 
 type PieceRequestOrderItem struct {

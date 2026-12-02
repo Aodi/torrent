@@ -2163,6 +2163,7 @@ func (cn *PeerConn) request(r RequestIndex) (more bool, err error) {
 			peer: weak.Make(cn),
 			when: now,
 		}
+		cn.t.updateStartupPieceRequests(r, 1)
 	}
 	ppReq := cn.t.requestIndexToRequest(r)
 	panicif.False(cn.wireState.SentRequest(ppReq))

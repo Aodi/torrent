@@ -18,6 +18,7 @@ def main():
     p.add_argument("--right", choices=("go", "libtorrent"), default="libtorrent")
     p.add_argument("--right-pipeline", action="store_true")
     p.add_argument("--right-prefer-partial", action="store_true")
+    p.add_argument("--right-initial-picker-threshold", type=int)
     p.add_argument("--right-role-aware", action="store_true")
     p.add_argument("--right-go-peer", type=Path)
     p.add_argument("--netem", action="store_true")
@@ -50,6 +51,8 @@ def main():
                     cmd += ["--pipeline"]
                 if args.right_prefer_partial:
                     cmd += ["--prefer-partial"]
+                if args.right_initial_picker_threshold is not None:
+                    cmd += ["--initial-picker-threshold", str(args.right_initial_picker_threshold)]
                 if args.right_role_aware:
                     cmd += ["--mode", "role-aware"]
             if args.netem:

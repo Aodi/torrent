@@ -12,57 +12,68 @@ import (
 )
 
 func TestPartialPieceRequestHeap(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		enabled          bool
-		fresh, partial   PiecePriority
-		freshHeldBy      string
-		partialAvailable int
-		wantPartial      bool
-	}{
-		{"disabled preserves rarity", false, PiecePriorityNormal, PiecePriorityNormal, "", 4, false},
-		{"partial beats preference", true, PiecePriorityNormal, PiecePriorityNormal, "", 1, true},
-		{"partial beats rarity", true, PiecePriorityNormal, PiecePriorityNormal, "", 4, true},
-		{"urgent fresh wins", true, PiecePriorityNow, PiecePriorityNormal, "", 1, false},
-		{"urgent partial wins", true, PiecePriorityNormal, PiecePriorityNow, "", 4, true},
-		{"readahead stays sequential", true, PiecePriorityReadahead, PiecePriorityReadahead, "", 1, false},
-		{"retain own requests", true, PiecePriorityNormal, PiecePriorityNormal, "self", 1, false},
-		{"free partial before stealing", true, PiecePriorityNormal, PiecePriorityNormal, "other", 1, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cl := newTestingClient(t)
-			cl.config.PreferPartialPieces = tc.enabled
-			tor := cl.newTorrentForTesting()
-			if err := tor.setInfoUnlocked(&metainfo.Info{
-				Pieces: make([]byte, 2*metainfo.HashSize), PieceLength: 32 << 10, Length: 64 << 10,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			peers := newTestingPeerConns(cl, tor, 2)
-			cl.lock()
-			defer cl.unlock()
-			peer := peers[0]
-			peer.wireState.RecvUnchoke()
-			tor.pieceRequestOrder[0], tor.pieceRequestOrder[1] = 0, 1
-			states := &tor.requestPieceStates
-			states.Set(0, requestStrategy.PieceRequestOrderState{Priority: tc.fresh, Availability: 1})
-			states.Set(1, requestStrategy.PieceRequestOrderState{Priority: tc.partial, Partial: true, Availability: tc.partialAvailable})
-			if tc.freshHeldBy != "" {
-				holder := peer
-				if tc.freshHeldBy == "other" {
-					holder = peers[1]
+	for _, startup := range []bool{false, true} {
+		mode := "partial/"
+		if startup {
+			mode = "startup/"
+		}
+		for _, tc := range []struct {
+			name             string
+			enabled          bool
+			fresh, partial   PiecePriority
+			freshHeldBy      string
+			partialAvailable int
+			wantPartial      bool
+		}{
+			{"disabled preserves rarity", false, PiecePriorityNormal, PiecePriorityNormal, "", 4, false},
+			{"partial beats preference", true, PiecePriorityNormal, PiecePriorityNormal, "", 1, true},
+			{"partial beats rarity", true, PiecePriorityNormal, PiecePriorityNormal, "", 4, true},
+			{"urgent fresh wins", true, PiecePriorityNow, PiecePriorityNormal, "", 1, false},
+			{"urgent partial wins", true, PiecePriorityNormal, PiecePriorityNow, "", 4, true},
+			{"readahead stays sequential", true, PiecePriorityReadahead, PiecePriorityReadahead, "", 1, false},
+			{"retain own requests", true, PiecePriorityNormal, PiecePriorityNormal, "self", 1, false},
+			{"free partial before stealing", true, PiecePriorityNormal, PiecePriorityNormal, "other", 1, true},
+		} {
+			t.Run(mode+tc.name, func(t *testing.T) {
+				cl := newTestingClient(t)
+				cl.config.PreferPartialPieces = tc.enabled && !startup
+				if tc.enabled && startup {
+					cl.config.InitialPickerThreshold = 4
 				}
-				tor.requestState[0] = requestState{peer: weak.Make(holder), when: time.Now()}
-				defer delete(tor.requestState, 0)
-			}
-			requests := desiredPeerRequests{peer: peer, pieceStates: states, pieceStatesGen: states.gen,
-				requestIndexes: []RequestIndex{0, tor.pieceRequestIndexBegin(1)}}
-			queue := heap.InterfaceForSlice(&requests.requestIndexes, requests.lessByValue)
-			heap.Init(queue)
-			if got := tor.pieceIndexOfRequestIndex(heap.Pop(queue)); (got == 1) != tc.wantPartial {
-				t.Fatalf("first piece=%d, wantPartial=%v", got, tc.wantPartial)
-			}
-		})
+				tor := cl.newTorrentForTesting()
+				if err := tor.setInfoUnlocked(&metainfo.Info{
+					Pieces: make([]byte, 2*metainfo.HashSize), PieceLength: 32 << 10, Length: 64 << 10,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				peers := newTestingPeerConns(cl, tor, 2)
+				cl.lock()
+				defer cl.unlock()
+				peer := peers[0]
+				peer.wireState.RecvUnchoke()
+				tor.pieceRequestOrder[0], tor.pieceRequestOrder[1] = 0, 1
+				states := &tor.requestPieceStates
+				states.Set(0, requestStrategy.PieceRequestOrderState{Priority: tc.fresh, Availability: 1,
+					IgnoreRarity: tc.enabled && startup && tc.fresh != PiecePriorityReadahead})
+				states.Set(1, requestStrategy.PieceRequestOrderState{Priority: tc.partial, Partial: true, Availability: tc.partialAvailable,
+					IgnoreRarity: tc.enabled && startup && tc.partial != PiecePriorityReadahead})
+				if tc.freshHeldBy != "" {
+					holder := peer
+					if tc.freshHeldBy == "other" {
+						holder = peers[1]
+					}
+					tor.requestState[0] = requestState{peer: weak.Make(holder), when: time.Now()}
+					defer delete(tor.requestState, 0)
+				}
+				requests := desiredPeerRequests{peer: peer, pieceStates: states, pieceStatesGen: states.gen,
+					requestIndexes: []RequestIndex{0, tor.pieceRequestIndexBegin(1)}}
+				queue := heap.InterfaceForSlice(&requests.requestIndexes, requests.lessByValue)
+				heap.Init(queue)
+				if got := tor.pieceIndexOfRequestIndex(heap.Pop(queue)); (got == 1) != tc.wantPartial {
+					t.Fatalf("first piece=%d, wantPartial=%v", got, tc.wantPartial)
+				}
+			})
+		}
 	}
 }
 

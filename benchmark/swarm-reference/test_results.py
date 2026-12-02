@@ -105,6 +105,19 @@ class ResultsTest(unittest.TestCase):
                 self.assertEqual(run_series(), 1)
             self.assertEqual(json.loads(path.read_text())["attempts"][0]["exit_code"], 1)
 
+    def test_startup_treatment_only_applies_to_right(self):
+        with tempfile.TemporaryDirectory() as root:
+            calls = []
+            with patch("sys.argv", ["series", "--name", "startup", "--pairs", "1",
+                                   "--left", "go", "--right", "go", "--right-initial-picker-threshold", "4",
+                                   "--results", root, "--", "--pipeline"]), \
+                 patch("series.subprocess.call", side_effect=lambda cmd: calls.append(cmd) or 0), \
+                 patch("series.compare", return_value={}):
+                self.assertEqual(run_series(), 0)
+            self.assertNotIn("--initial-picker-threshold", calls[0])
+            self.assertEqual(calls[1][-2:], ["--initial-picker-threshold", "4"])
+            self.assertTrue(all("--pipeline" in cmd for cmd in calls))
+
     def test_partial_treatment_only_applies_to_right(self):
         with tempfile.TemporaryDirectory() as root:
             calls = []

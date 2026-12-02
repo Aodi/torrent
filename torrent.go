@@ -204,6 +204,8 @@ type Torrent struct {
 
 	// Last active PeerConn request for each chunk.
 	requestState map[RequestIndex]requestState
+	// Unique outstanding TCP blocks per piece, only when startup selection is enabled.
+	startupPieceRequests map[pieceIndex]int
 	// Number of duplicate block requests issued during bounded endgame.
 	endgameDuplicateRequests int
 	// Number of times a peer's stalled requests were released for another peer to retry.
@@ -2003,6 +2005,7 @@ func (t *Torrent) setCachedPieceCompletionFromStorage(piece pieceIndex) bool {
 
 // Returns true if the value was changed.
 func (t *Torrent) setCachedPieceCompletion(piece int, uncached g.Option[bool]) bool {
+	wasStartup := t.startupPickerActive()
 	p := t.piece(piece)
 	// TODO: Here we should probably be storing Option[bool] for completion and filtering out
 	// errors.
@@ -2029,6 +2032,9 @@ func (t *Torrent) setCachedPieceCompletion(piece int, uncached g.Option[bool]) b
 		}
 	} else {
 		t._completedPieces.Remove(piece)
+	}
+	if wasStartup != t.startupPickerActive() {
+		t.refreshStartupPieceOrder()
 	}
 	return changed
 
