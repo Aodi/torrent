@@ -12,7 +12,7 @@ python3 benchmark/swarm-reference/series.py --name startup --pairs 5 \
 
 当前 Go 与 libtorrent 对照时，公共参数可传 `--initial-picker-threshold 4 --pipeline`；这两个参数仅作用于 Go。libtorrent 仍使用自身默认值，真实 `initial_picker_threshold` / `prioritize_partial_pieces` 记在 manifest 的 `effective_engine_options`，不能把 `treatment` 的 Go 参数误当成 libtorrent 生效配置。两库的启动 partial 内部排序并非逐行复刻，本轮也不移植整片 affinity。
 
-目标是解释热门种子的二次分发。`run.py` 为两库使用同一 v1 fixture、独立进程、启动屏障、环形候选图（每个 leecher 连接 seed，再连接后面 fanout 个 leecher，每两秒重注入）、连接/槽位/角色限速和共同结束信号。完成的 leecher 留下中继；SHA-256 在传输截止后执行。
+目标是解释热门种子的二次分发。`run.py` 为两库使用同一 `unique-pieces-v2` fixture、独立进程、启动屏障、环形候选图（每个 leecher 连接 seed，再连接后面 fanout 个 leecher，每两秒重注入）、连接/槽位/角色限速和共同结束信号。每个 piece 由带索引的 SHAKE-256 确定性生成，写入时检查完整 piece 内容无碰撞；SHA-256 在整个文件传输截止后执行。
 
 此目录是库机制测试，不包括 BreezeHub、Chihaya、Agent finalize。产品路径仍用 BreezeAgent 的 `benchmark/swarm-lab`。参考 binding 固定使用 devbox 已安装的 libtorrent **2.0.8.0**；源码阅读另用 `D:\project\libtorrent` 的 RC_2_1，不混称同版本实测。
 
@@ -50,7 +50,7 @@ SWARM_DELAY_MS=25 SWARM_LOSS_PCT=0 bash benchmark/swarm-reference/linux-netns.sh
 
 ## 数据与判据
 
-完成 peer 的进程仍留在 swarm 中，不等于必须保留 seed↔seed 的无用连接。当前机制基准明确选择双方都保留：Go `DropMutuallyCompletePeers=false`、libtorrent `close_redundant_connections=false`，并将 `completed_peer_connections=retain` 纳入场景身份。此前参考库使用默认 true 的归档仅作诊断，不能和修正后混成同一组。该条件不是 BreezeAgent 的生产默认（Agent 为 true）；生产口径验证应另行对齐双方回收策略并使用新场景身份，不能只改一臂后沿用旧结果。
+完成 peer 的进程仍留在 swarm 中，不等于必须保留双方都已完成的连接。默认机制基准选择双方保留：Go `DropMutuallyCompletePeers=false`、libtorrent `close_redundant_connections=false`，并将 `completed_peer_connections=retain` 纳入场景身份。传 `--drop-mutually-complete-peers` 后两臂统一回收，并将 `drop` 纳入新场景 ID；512 MiB 起采用该生产生命周期。此前参考库使用默认 true 的归档仅作诊断，不能和修正后混成同一组。
 
 每次独立归档 `manifest.json`（场景身份、binding/Go 版本、实际二进制摘要与 build info）、每 peer 配置、ready/complete/final、每秒 samples、主机 `/proc` 采样、日志与 `result.json`。同名归档拒绝覆盖；退出时只删除 `mkdtemp` 创建的运行目录，不删除历史结果。缺失/重复/异常 peer、超时与 SHA 错误都进入分母；有失败则百分位为 null，比较器拒绝给性能比例。启动失败也保留尝试记录。
 
@@ -66,4 +66,11 @@ SWARM_DELAY_MS=25 SWARM_LOSS_PCT=0 bash benchmark/swarm-reference/linux-netns.sh
 
 128 MiB×50 五轮用于筛选，交替 A/B 顺序；512 MiB×50 三轮用于整片/partial/I/O 改动；1 GiB×50 至少三轮用于里程碑。单次 3–5% 变化不决定默认值；短测不是大种 parity 证明。先报告成功率和失败，再报告配对差值、传播、流量及资源证据。
 
-当前 fixture 是确定性重复模式，便于两臂 SHA 对齐，但 piece 内容会重复。它适合这一版合成对照，不能代表生产内容或存储缓存行为；大种验收前应升级为各 piece 内容互异的生成器并变更场景身份。已经归档的旧 fixture 不覆盖重写，亦不与新 fixture 混成配对样本。
+当前 `unique-pieces-v2` fixture 仍不是生产内容分布，但各完整 piece 内容互异，并检查生成时无碰撞。旧重复内容归档不覆盖重写，亦不与新 fixture 混成配对样本。512 MiB 命令：
+
+```bash
+python3 benchmark/swarm-reference/series.py --name startup-512 --pairs 3 \
+  --left go --right go --right-initial-picker-threshold 4 -- \
+  --go-peer "$LAB/swarm-peer" --go "$GO" --pipeline \
+  --size $((512 << 20)) --timeout 600 --drop-mutually-complete-peers
+```

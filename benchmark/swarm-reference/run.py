@@ -52,6 +52,25 @@ def sample_lines(archive, index):
     return []
 
 
+def write_fixture_payload(payload, size, piece):
+    """Write deterministic, piece-distinct content and reject hash collisions."""
+    pieces = 0
+    seen = set()
+    with Path(payload).open("wb") as stream:
+        for index, offset in enumerate(range(0, size, piece)):
+            length = min(piece, size-offset)
+            data = hashlib.shake_256(b"breeze-swarm-piece-v2:" + index.to_bytes(8, "big")).digest(length)
+            content_hash = hashlib.sha256(data).digest()
+            if content_hash in seen:
+                raise ValueError("fixture piece content collision")
+            seen.add(content_hash)
+            stream.write(data)
+            pieces += 1
+    if pieces != math.ceil(size/piece):
+        raise ValueError("fixture piece count mismatch")
+    return pieces
+
+
 def compact(archive):
     files = sorted([*archive.glob("peer-*.*"), *archive.glob("config-*.json")])
     if not files:
@@ -139,7 +158,7 @@ def lt_worker(config):
     settings = {"enable_dht": False, "enable_lsd": False, "enable_upnp": False,
                 "enable_natpmp": False, "enable_incoming_utp": False, "enable_outgoing_utp": False,
                 "allow_multiple_connections_per_ip": True, "ignore_limits_on_local_network": False,
-                "close_redundant_connections": False,
+                "close_redundant_connections": c.get("drop_mutually_complete_peers", False),
                 "listen_interfaces": f'127.0.0.1:{c["port"]}', "upload_rate_limit": c["upload_bps"],
                 "download_rate_limit": c["download_bps"], "unchoke_slots_limit": c["slots"],
                 "connections_limit": c["connections"], "connection_speed": 8}
@@ -215,20 +234,14 @@ def make_fixture(root, size, piece):
     seed = root / "seed"
     seed.mkdir()
     payload = seed / "payload.bin"
-    block = bytes((i*31+i//7) & 255 for i in range(64 << 10))
-    with payload.open("wb") as f:
-        left = size
-        while left:
-            n = min(left, len(block))
-            f.write(block[:n])
-            left -= n
+    piece_count = write_fixture_payload(payload, size, piece)
     fs = lt.file_storage()
     fs.add_file("payload.bin", size)
     creator = lt.create_torrent(fs, piece, lt.create_torrent.v1_only)
     lt.set_piece_hashes(creator, str(seed))
     torrent = root / "fixture.torrent"
     torrent.write_bytes(lt.bencode(creator.generate()))
-    return torrent, str(lt.torrent_info(str(torrent)).info_hash()), digest(payload)
+    return torrent, str(lt.torrent_info(str(torrent)).info_hash()), digest(payload), piece_count
 
 
 def run(args):
@@ -248,17 +261,19 @@ def run(args):
     host_samples = []
     started = time.monotonic()
     try:
-        torrent, infohash, expected_sha = make_fixture(root, args.size, args.piece_size)
+        torrent, infohash, expected_sha, piece_count = make_fixture(root, args.size, args.piece_size)
         shutil.copy2(torrent, archive / "fixture.torrent")
         scenario = {"schema": 1, "infohash": infohash, "payload_sha256": expected_sha,
-                    "size": args.size, "piece_size": args.piece_size, "seeds": 1,
+                    "size": args.size, "piece_size": args.piece_size, "piece_count": piece_count,
+                    "fixture_content": "unique-pieces-v2", "seeds": 1,
                     "leechers": args.leechers, "connections": args.connections, "slots": args.slots,
                     "fanout": args.fanout, "discovery": "direct", "topology": "ring-v1",
                     "reinject_seconds": 2, "seed_upload_bps": args.seed_upload_bps,
                     "leecher_upload_bps": args.leecher_upload_bps,
                     "leecher_download_bps": args.leecher_download_bps,
                     "network": os.environ.get("SWARM_NETWORK", "host-loopback-unshaped"), "storage_device": os.stat(root).st_dev,
-                    "completion_policy": "relay-until-common-stop", "completed_peer_connections": "retain",
+                    "completion_policy": "relay-until-common-stop",
+                    "completed_peer_connections": "drop" if args.drop_mutually_complete_peers else "retain",
                     "poll_millis": 20,
                     "timeout_seconds": args.timeout, "start_policy": "all-ready-barrier"}
         identity = hashlib.sha256(json.dumps(scenario, sort_keys=True).encode()).hexdigest()
@@ -272,7 +287,7 @@ def run(args):
         if args.client == "libtorrent":
             defaults = lt.default_settings()
             # Match Go's DropMutuallyCompletePeers=false; completed peers still relay.
-            defaults["close_redundant_connections"] = False
+            defaults["close_redundant_connections"] = args.drop_mutually_complete_peers
             manifest["effective_engine_options"] = {k: defaults[k] for k in (
                 "unchoke_interval", "optimistic_unchoke_interval", "num_optimistic_unchoke_slots",
                 "choking_algorithm", "seed_choking_algorithm", "request_timeout", "piece_timeout",
@@ -280,7 +295,7 @@ def run(args):
                 "prioritize_partial_pieces", "close_redundant_connections")}
         else:
             manifest["effective_engine_options"] = {"upload_choker": args.mode,
-                "drop_mutually_complete_peers": False,
+                "drop_mutually_complete_peers": args.drop_mutually_complete_peers,
                 "round_seconds": 1, "optimistic_slots": 2, "piece_quota": 4,
                 "request_pipeline": args.pipeline, "prefer_partial": args.prefer_partial,
                 "initial_picker_threshold": args.initial_picker_threshold, "request_stall_seconds": args.stall_seconds,
@@ -304,6 +319,7 @@ def run(args):
                       "torrent": str(torrent), "data": str(data), "control": str(root), "targets": targets,
                       "pipeline": args.pipeline, "prefer_partial": args.prefer_partial,
                       "initial_picker_threshold": args.initial_picker_threshold, "choker_mode": args.mode,
+                      "drop_mutually_complete_peers": args.drop_mutually_complete_peers,
                       "stall_seconds": args.stall_seconds, "steal_grace_millis": args.steal_grace_millis}
             path = root / f"config-{idx}.json"
             write_json(path, config)
@@ -422,6 +438,8 @@ def main():
     p.add_argument("--pipeline", action="store_true")
     p.add_argument("--prefer-partial", action="store_true", help="Go-only final-heap partial preference")
     p.add_argument("--initial-picker-threshold", type=int, default=0, help="Go-only random/partial startup below this verified piece count")
+    p.add_argument("--drop-mutually-complete-peers", action="store_true",
+                   help="Drop connections between peers that are both complete (production lifecycle)")
     p.add_argument("--mode", choices=("round-robin", "role-aware"), default="round-robin")
     p.add_argument("--stall-seconds", type=int, default=10)
     p.add_argument("--steal-grace-millis", type=int, default=0)

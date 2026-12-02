@@ -41,3 +41,11 @@ Files: `benchmark/swarm-peer/main.go`, `benchmark/swarm-reference/{run.py,series
 - [x] 以候选对 libtorrent 做三组交替对照，参考默认配置实际留档；与历史基线分开。不把五组消融与三组库间比较混成一个统计结论。
 - [x] 复核发现参考库默认回收冗余连接、Go 基准保留。原三组保留为诊断；两臂统一保留，明确记录场景字段/生效配置，以新场景身份重跑三组。双方 150/150 SHA 正确，配对 Go/LT t100 +2.71%，但未宣布大种/生产 parity。不改 Agent 生产回收配置。
 - [x] 中文记录配对结果、启动/传播证据、限制及下一步；23 个尝试与三个 ledger 归档；devbox runtime 为空，本地提交、不 push。本机工程外的传输 tar/失败测试 TempDir 清理被执行策略拒绝，已记录位置，未绕过。
+
+### Task 3: 512 MiB 放大验证
+
+- [x] fixture 升级为 `unique-pieces-v2`：每个 piece 使用带索引 SHAKE-256 确定性生成，写盘时校验完整 piece 内容无碰撞，并将模式写入场景身份。
+- [x] 增加统一 `--drop-mutually-complete-peers`；Go/libtorrent 两臂采用同一完成连接生命周期，512 MiB 使用生产口径 `drop`。
+- [ ] 本机 Python 16 项与 Go benchmark 构建通过；devbox `drop` smoke 后运行 512 MiB×50 三组阈值 0/4 A/B。
+- [ ] 以 p25/p50/p75/t90/t100、启动与传播检查点判断是否保留增益；失败/超时全入分母并保留原始结果。
+- [ ] 中文记录结果与是否进入 1 GiB，清理临时数据并本地提交。

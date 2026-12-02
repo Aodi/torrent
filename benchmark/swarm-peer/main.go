@@ -20,22 +20,23 @@ import (
 )
 
 type config struct {
-	Index                  int    `json:"index"`
-	Port                   int    `json:"port"`
-	UploadBPS              int64  `json:"upload_bps"`
-	DownloadBPS            int64  `json:"download_bps"`
-	Connections            int    `json:"connections"`
-	Slots                  int    `json:"slots"`
-	Torrent                string `json:"torrent"`
-	Data                   string `json:"data"`
-	Control                string `json:"control"`
-	Targets                []int  `json:"targets"`
-	Pipeline               bool   `json:"pipeline"`
-	PreferPartial          bool   `json:"prefer_partial"`
-	InitialPickerThreshold int    `json:"initial_picker_threshold"`
-	ChokerMode             string `json:"choker_mode"`
-	StallSeconds           int    `json:"stall_seconds"`
-	StealGraceMillis       int    `json:"steal_grace_millis"`
+	Index                     int    `json:"index"`
+	Port                      int    `json:"port"`
+	UploadBPS                 int64  `json:"upload_bps"`
+	DownloadBPS               int64  `json:"download_bps"`
+	Connections               int    `json:"connections"`
+	Slots                     int    `json:"slots"`
+	Torrent                   string `json:"torrent"`
+	Data                      string `json:"data"`
+	Control                   string `json:"control"`
+	Targets                   []int  `json:"targets"`
+	Pipeline                  bool   `json:"pipeline"`
+	PreferPartial             bool   `json:"prefer_partial"`
+	InitialPickerThreshold    int    `json:"initial_picker_threshold"`
+	DropMutuallyCompletePeers bool   `json:"drop_mutually_complete_peers"`
+	ChokerMode                string `json:"choker_mode"`
+	StallSeconds              int    `json:"stall_seconds"`
+	StealGraceMillis          int    `json:"steal_grace_millis"`
 }
 
 func writeJSON(path string, value any) {
@@ -66,7 +67,7 @@ func run(c config) error {
 	cfg.DisableIPv6 = true
 	cfg.NoDefaultPortForwarding = true
 	cfg.DisableAcceptRateLimiting = true
-	cfg.DropMutuallyCompletePeers = false
+	cfg.DropMutuallyCompletePeers = c.DropMutuallyCompletePeers
 	cfg.EstablishedConnsPerTorrent = c.Connections
 	cfg.HalfOpenConnsPerTorrent = 8
 	cfg.TotalHalfOpenConns = 8

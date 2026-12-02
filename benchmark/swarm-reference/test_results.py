@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import summarize, compact, sample_lines, invalidate, lt_worker
+from run import summarize, compact, sample_lines, invalidate, lt_worker, write_fixture_payload
 from compare import compare, median_ratios
 from summarize import summarize as summarize_archive
 from analyze import analyze, startup_metrics
@@ -13,6 +13,15 @@ from series import main as run_series
 
 
 class ResultsTest(unittest.TestCase):
+    def test_fixture_payload_is_deterministic_and_piece_distinct(self):
+        with tempfile.TemporaryDirectory() as root:
+            first, second = Path(root)/"first", Path(root)/"second"
+            self.assertEqual(write_fixture_payload(first, 35, 8), 5)
+            self.assertEqual(write_fixture_payload(second, 35, 8), 5)
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            pieces = [first.read_bytes()[i:i+8] for i in range(0, 35, 8)]
+            self.assertEqual(len(pieces), len(set(pieces)))
+
     def test_reference_explicitly_retains_completed_connections(self):
         settings = {}
         def capture(values):
@@ -25,6 +34,20 @@ class ResultsTest(unittest.TestCase):
              self.assertRaisesRegex(RuntimeError, "settings captured"):
             lt_worker(Path("unused"))
         self.assertFalse(settings["close_redundant_connections"])
+
+    def test_reference_can_drop_completed_connections(self):
+        settings = {}
+        def capture(values):
+            settings.update(values)
+            raise RuntimeError("settings captured")
+        config = {"control": ".", "index": 0, "port": 43100, "upload_bps": 1,
+                  "download_bps": 0, "slots": 16, "connections": 30,
+                  "drop_mutually_complete_peers": True}
+        with patch.dict("sys.modules", {"libtorrent": SimpleNamespace(session=capture)}), \
+             patch("run.read_json", return_value=config), \
+             self.assertRaisesRegex(RuntimeError, "settings captured"):
+            lt_worker(Path("unused"))
+        self.assertTrue(settings["close_redundant_connections"])
 
     def peer(self, index, seconds=1):
         return {"peer_index": index, "completion_seconds": seconds, "error": ""}
