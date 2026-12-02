@@ -7,13 +7,27 @@ from unittest.mock import patch
 from run import summarize, compact, sample_lines, invalidate
 from compare import compare, median_ratios
 from summarize import summarize as summarize_archive
-from analyze import analyze
+from analyze import analyze, startup_metrics
 from series import main as run_series
 
 
 class ResultsTest(unittest.TestCase):
     def peer(self, index, seconds=1):
         return {"peer_index": index, "completion_seconds": seconds, "error": ""}
+
+    def test_startup_observations_keep_missing_peers_in_denominator(self):
+        metrics = startup_metrics([[], [
+            {"elapsed_seconds": 2, "pieces": [0]},
+            {"elapsed_seconds": 4, "pieces": [0,1,2,3], "uploaded_bytes": 16},
+        ], [
+            {"elapsed_seconds": 3, "pieces": [0], "uploaded_bytes": 16},
+            {"elapsed_seconds": 9, "pieces": [0,1,2,3]},
+        ]], cutoff=5)
+        self.assertEqual(metrics["first_verified_piece"]["p50_seconds"], 2)
+        self.assertEqual(metrics["first_observed_payload_upload"]["p90_seconds"], 4)
+        self.assertEqual(metrics["four_verified_pieces"]["expected"], 2)
+        self.assertEqual(metrics["four_verified_pieces"]["observed"], 1)
+        self.assertIsNone(metrics["four_verified_pieces"]["p50_seconds"])
 
     def test_expected_ids_and_duplicates(self):
         seed = self.peer(0)

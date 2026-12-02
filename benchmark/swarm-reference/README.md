@@ -48,6 +48,8 @@ SWARM_DELAY_MS=25 SWARM_LOSS_PCT=0 bash benchmark/swarm-reference/linux-netns.sh
 
 `leecher_upload_before_completion/after_completion` 区分下载期与完成后中继；`leecher_raw_upload_share` 是 leecher 原始 payload 上传占比，含重传，不能冒充精确有效中继占比。完整完成且 SHA 正确时，`excess_payload_bytes` 为总下载 payload 超过所需数据的字节；Go wasted chunks 和 libtorrent redundant bytes 另存，不能直接等同。piece 首/二副本时间由每秒 bitfield 样本推导，误差约一个采样周期/副本；不等于首个有效中继块时间。
 
+`analyze.py` 的 `startup` 从现有采样导出各 leecher 首个/第四个已校验 piece 和首次观察到 payload 上传的 p50/p90，约一秒分辨率，只使用共同 cutoff 之前的样本。每项同时保留 observed/expected，未观测到所有预期 peer 时百分位为 null，不取成功子集。首次 payload 上传包含冗余流量，不等于首次有效中继；少于四个 piece 的小 fixture 不会伪造第四个 piece 时间。
+
 128 MiB×50 五轮用于筛选，交替 A/B 顺序；512 MiB×50 三轮用于整片/partial/I/O 改动；1 GiB×50 至少三轮用于里程碑。单次 3–5% 变化不决定默认值；短测不是大种 parity 证明。先报告成功率和失败，再报告配对差值、传播、流量及资源证据。
 
 当前 fixture 是确定性重复模式，便于两臂 SHA 对齐，但 piece 内容会重复。它适合这一版合成对照，不能代表生产内容或存储缓存行为；大种验收前应升级为各 piece 内容互异的生成器并变更场景身份。已经归档的旧 fixture 不覆盖重写，亦不与新 fixture 混成配对样本。

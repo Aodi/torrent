@@ -8,6 +8,24 @@ from pathlib import Path
 from run import sample_lines, write_json
 
 
+def startup_metrics(streams, cutoff):
+    metrics = {}
+    for name, predicate in (
+        ("first_verified_piece", lambda s: len(s.get("pieces") or []) >= 1),
+        ("four_verified_pieces", lambda s: len(s.get("pieces") or []) >= 4),
+        ("first_observed_payload_upload", lambda s: s.get("uploaded_bytes", 0) > 0),
+    ):
+        times = [next((s["elapsed_seconds"] for s in stream
+                       if s["elapsed_seconds"] <= cutoff and predicate(s)), None)
+                 for stream in streams[1:]]
+        observed = sorted(t for t in times if t is not None)
+        complete = bool(times) and len(observed) == len(times)
+        metrics[name] = {"expected": len(times), "observed": len(observed),
+                         "p50_seconds": observed[math.ceil(.5 * len(observed))-1] if complete else None,
+                         "p90_seconds": observed[math.ceil(.9 * len(observed))-1] if complete else None}
+    return metrics
+
+
 def analyze(root):
     manifest = json.loads((root/"manifest.json").read_text())
     result = json.loads((root/"result.json").read_text())
@@ -60,6 +78,7 @@ def analyze(root):
                   "host_iowait_fraction":delta[4]/sum(delta)}
     summary = {"scenario_id":manifest["scenario_id"],"client":manifest["client"],"treatment":manifest["treatment"],
                "checkpoints":checkpoints,"resources":resource,
+               "startup":startup_metrics(streams, result["cutoff_seconds"]),
                "note":"Checkpoints combine latest per-peer samples; timing resolution is approximately one second."}
     write_json(root/"analysis.json",summary)
     return summary

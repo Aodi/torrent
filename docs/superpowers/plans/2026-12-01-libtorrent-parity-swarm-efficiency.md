@@ -8,8 +8,9 @@
 - [x] `request-partial_test.go` 复现候选已保留 partial、最终 heap 却选择新 piece；覆盖关闭、urgency、readahead、ownership、稀有度和 peer 无 partial 时回退。
 - [x] `config.go` 添加默认关闭的 `PreferPartialPieces`；`requesting.go` 仅在同优先级、ownership 判断后、非 readahead/非 webseed 分支加入 partial 优先。原候选树不改，不新增扫描或硬限制。
 - [x] `benchmark/swarm-peer`、`swarm-reference/run.py` 与 `series.py` 增加独立开关与 manifest 记录；同一二进制两臂均 pipeline on，只切 partial 优先。
-- [ ] 本机相关包、Python 契约及 Linux focused race 通过后，devbox 运行 128 MiB×50 五组交替 A/B。成功率、配对 p50/t90/t100、传播与上传量一起判断；失败仍归档。
-- [ ] 中文记录结果和下一步，若有稳定退化撤回策略；不以旧 LT 基线充当本轮同时期对照。只在筛选有收益时进入 512 MiB 放大，1 GiB 留作里程碑。清理本轮快照、二进制与 payload，只本地提交，不 push。
+- [x] 本机相关包、Python 契约及 Linux focused race 通过后，devbox 运行 128 MiB×50 五组交替 A/B。双方 250/250 正确，配对 p50 -4.32%、t90 -5.75%、t100 -7.30%，但仅三组更快，p25 +6.13%。
+- [x] 中文记录结果和下一步；非稳定负向故保留默认关闭的消融开关，不判为稳定收益、不进入 512 MiB。清理本轮快照、二进制与 payload，不 push；原始结果与离线 startup 指标保留。
+- [ ] 下一小步参考 `peer_connection.cpp::picker_options` 的启动期（本地源码默认完整 piece 少于 4）与后续 rarest-first 切换，先设计独立消融；不与全程 partial、whole-piece、软预算同时改。关注首片/首次上传和 p25，不只 t100。
 
 ## 2026-12-01 执行修订（优先于下面的旧步骤）
 

@@ -131,3 +131,56 @@ devbox 统一入口为 `$HOME/breeze-benchmark`：`scripts/` 保留库机制脚�
 3. 用 512 MiB×50 三组检查随数据量放大的效果，再以 1 GiB×50 至少三组做里程碑；使用内容互异的 piece，先确认双方流量守恒和 SHA，再谈 parity。
 4. 补齐精确来源中继与 slot/request 空闲原因、RTT/loss/异构与 churn；产品路径要补任务/发现/finalize 事件和真实容器带宽整形。目前仍不宣称生产 parity。
 5. Endgame / Super Seeding 单列实验，继续 opt-in，不抢占完整 piece 扩散与稳定互传路径的优化优先级。
+
+## 2026-12-02：最终请求堆 partial 偏好消融
+
+本节是上述后续顺序的第一项，不改 Agent、不推送、不同时启用 whole-piece 或 partial 预算。候选提交 `4cecb5d8` 基于 `c7b08970`；公开开关 `ClientConfig.PreferPartialPieces` 默认关闭，只改变最终请求堆中同优先级的 partial/新 piece 排序。已有请求、未占用块优先、stealing 条件、readahead 顺序及 webseed 逆向协调保持原逻辑；peer 没有 partial 时仍可请求新 piece。
+
+### 对照源码与可证伪假设
+
+- 本地 libtorrent RC_2_1 `src/piece_picker.cpp:1974` 在 partial 数超过 peer 数的 1.5 倍，或 partial 按完整分片大小折算超过约 32 MiB 时，设置 `prioritize_partials` 并取消整片偏好。这是软预算触发的策略，不是禁止开启新分片。
+- 同文件 `:1919` 的 partial 排序先比较稀有度，同稀有度再比较 `finished + writing + requested`；`src/request_blocks.cpp:97` 的整片偏好则由 peer 速率与时间阈值决定。
+- 继续追到 `src/peer_connection.cpp:914`，非顺序下载在完整 piece 数少于 `initial_picker_threshold` 时先随机选片并启用 `prioritize_partials`，之后才恢复 rarest-first。`src/settings_pack.cpp:252` 的本地源码默认值为 4；全程 `prioritize_partial_pieces` 默认 false（`:151`）。因此“启动期尽快形成上传能力”和“压力过大时收敛 partial”是两个不同触发条件，不能只看 `pick_pieces` 的压力分支。本地阅读为 RC_2_1，不把该源码阈值冒充本轮对照的实测新参数。
+- Go 当前 `piecePartiallyDownloaded` 依据已收到的 dirty 块，候选树用 `Partial` 布尔值，但最终 heap 原先忽略它。这是可复现的两阶段排序差异，不足以证明生产瓶颈；Go 的 partial 含义也不等于 libtorrent downloading queue。
+- 本轮只验证“保持候选 partial 偏好能否更快形成可中继完整 piece”，并不声称照搬了 libtorrent 的动态策略。若负收益则撤回本轮策略，不以单测通过强行保留性能候选。
+
+### 正确性与实验条件
+
+新增 `request-partial_test.go`：原实现明确失败于 partial/新 piece 偏好、稀有度竞争和实际 candidate-to-heap 路径；实现后连续五轮通过，同时覆盖关闭、urgency、readahead、ownership 和无 partial 来源回退。首次试写测试曾因手工 holder 状态未在清理前移除而导致 cleanup panic，修正测试清理后再确认预期断言失败，不将该测试构造错误计为产品故障。
+
+Windows 三个相关 Go 包全测通过（root 约 39 秒），Python 结果契约 11 例通过；Linux Go 1.27.4 focused race 三轮通过，8 MiB×3 独立进程 smoke 全部 SHA 正确。普通 `go vet` 仍报告既有文件的 unkeyed composite literal；`go vet -composites=false . ./benchmark/swarm-peer` 通过，不把既有警告冒充本轮回归或静默修复无关代码。
+
+五组 A/B 使用同一 Linux 二进制（SHA-256 `532f5ba3e2971d15d7913757132bf8ce8d8e198258ebd23e70d1171fc729efdb`），两臂均 pipeline on；left 的 partial 开关关闭，right 开启。场景仍为 128 MiB×50、4 MiB piece、host loopback、原角色限速/候选图/30 连接/16 槽，交替顺序。Endgame、Super Seeding 均未开启，seed choker 仍 round-robin。沿用旧重复内容 fixture 仅用于单变量筛选，不能替代内容互异的 512 MiB/1 GiB 验收。
+
+执行入口：`series.py --name partial-20261202 --pairs 5 --left go --right go --right-prefer-partial -- --go-peer <binary> --go <toolchain> --pipeline`。逐轮结果位于 devbox `$HOME/breeze-benchmark/results/partial-20261202-{left,right}-{01..05}`；两臂实际 treatment 与二进制身份均落盘。本轮不混用旧 Go/LT 五轮推算新增收益，未复测的 libtorrent 成绩只保留历史参考。
+
+### 五组结果与决定
+
+两臂均 250/250 成功且 SHA 正确；同一二进制和同一场景 ID 已从 manifest 再核对，唯一 treatment 差异为 `prefer_partial`。下表为每轮指标再取中位数，右侧变化则是每组 right/left 比例的中位数，不将两种统计量混用。
+
+| 指标 | 关闭 | 开启 | 配对变化中位数 |
+| --- | ---: | ---: | ---: |
+| p25 | 83.12 s | 88.22 s | +6.13% |
+| p50 | 92.41 s | 91.78 s | -4.32% |
+| p75 | 99.65 s | 97.27 s | -2.38% |
+| t90 | 105.47 s | 101.76 s | -5.75% |
+| t100 | 113.93 s | 105.68 s | -7.30% |
+| 单轮 std / Gini | 10.67 s / 0.0675 | 6.79 s / 0.0405 | 不作为独立速度收益 |
+| leecher 原始上传占比 | 80.28% | 80.33% | 基本相同 |
+| swarm upload ratio | 1.000049 | 1.000037 | 两者额外 payload 都很低 |
+
+逐组 t100（关闭 → 开启）：113.93→105.61、105.91→108.06、114.38→105.68、101.94→117.29、114.28→103.07 秒。三组改善、两组退化，其中第四组退化约 15.05%；不能称稳定提速或决定默认开启，也没有证明统计显著性。
+
+| 全体已校验进度 | 关闭到达时间 / partial 总数 | 开启到达时间 / partial 总数 |
+| --- | ---: | ---: |
+| 10% | 44 s / 131 | 44 s / 76 |
+| 25% | 62 s / 236 | 59 s / 153 |
+| 50% | 79 s / 270 | 74 s / 198 |
+| 75% | 93 s / 180 | 88 s / 137 |
+| 90% | 103 s / 95 | 97 s / 63 |
+
+partial 确实收敛，中后段传播有所改善，但最早 10% 没有改善。新增纯离线 `analyze.py::startup_metrics` 保留 expected/observed，使用 cutoff 前每秒样本与 nearest-rank 百分位；少一个 peer 观测就不报该项百分位。每轮启动指标 p50 再取中位数：首个已校验 piece 24.28→23.30 秒，第四个 49.57→48.64 秒，首次观察到 payload 上传 41.47→44.55 秒。首个上传可能包含冗余，不能冒充首次有效转发，但至少本轮没有提供“更早启动中继”的正向证据。新增失败分母测试后，本机与 Linux Python 契约共 12 例通过。
+
+**决定**：保留默认关闭的实验开关用于后续消融，不升级成默认修复；本轮不进入 512 MiB 或 1 GiB 长测。下一项先验证 libtorrent 的启动期 picker：少量完整 piece 前尽快形成可服务分片，之后恢复 rarest-first；将它与全程 partial 优先分开，且必须同时观察首片、首次上传、p25 和尾段。随后再考虑速率感知整片 affinity 与 partial 字节/连接软预算，不能把本轮差异称为 libtorrent 完整实现缺陷的全部修复。
+
+结果汇总 `docs/performance/libtorrent-partial-20261202.json` 由脚本生成，包含十个正式臂、一个独立 smoke、系列 ledger、传播与启动指标，另存分析器摘要；原始归档保留在 devbox。所有 payload 和本轮临时源码/二进制已删除，`runtime/` 再次为空，无本轮遗留进程。未改 Agent、未 push；本次不重跑 libtorrent，因此不声称缩小到某个新的 parity 比例。
