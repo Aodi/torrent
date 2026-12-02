@@ -49,3 +49,9 @@ Files: `benchmark/swarm-peer/main.go`, `benchmark/swarm-reference/{run.py,series
 - [x] 本机 Python 16 项与 Go benchmark 构建通过；devbox `drop` smoke 后运行 512 MiB×50 三组阈值 0/4 A/B。
 - [x] 正式三组双方 150/150 SHA 正确。配对 p25/p50/p75/t90/t100 分别 -16.33%/-15.98%/-15.49%/-14.82%/-14.29%，启动与传播检查点同步改善。最初 600 秒校准臂因预算不足中止，ledger 保留但不进入统计。
 - [x] 中文记录结果并决定进入 1 GiB 三组验收；清理 devbox runtime，本地提交结果 JSON 与报告。
+
+### Task 4: 1 GiB 里程碑与全栈前置
+
+- [x] 使用互异 piece、生产 drop 连接生命周期、同一二进制完成 1 GiB×50 三组阈值 0/4 A/B；两臂各 150/150 SHA 正确。
+- [x] 全文件 t100 为 1169.64/1185.27/1161.11 s 对 995.06/991.79/1008.87 s；配对 p25/p50/t90/t100 改善 10.23%/11.69%/13.71%/14.93%，启动与 10%–90% 传播检查点同步改善。
+- [x] 结论为“满足 Agent 全栈候选验证前置条件”，不修改生产默认；下一阶段先做 BreezeAgent + Hub/Challenger 单变量 A/B，再考虑默认配置和真实网络矩阵。
