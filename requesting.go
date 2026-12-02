@@ -169,6 +169,11 @@ func (p *desiredPeerRequests) lessByValue(leftRequest, rightRequest RequestIndex
 		// the middle.
 		ml = ml.Then(-cmp.Compare(leftRequest, rightRequest))
 	} else {
+		// Keep partials selected by the candidate tree ahead of fresh pieces, without
+		// disturbing request ownership or sequential reader requests.
+		if p.peer.cl.config.PreferPartialPieces && priority != PiecePriorityReadahead {
+			ml = ml.Bool(rightPiece.Partial, leftPiece.Partial)
+		}
 		ml = ml.Compare(
 			leftPiece.Availability,
 			rightPiece.Availability)

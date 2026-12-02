@@ -44,6 +44,8 @@ SWARM_DELAY_MS=25 SWARM_LOSS_PCT=0 bash benchmark/swarm-reference/linux-netns.sh
 
 较大的原始 peer 日志/配置/周期记录压缩为 `observations.tar.gz`，`analyze.py` 同时兼容旧的散文件和压缩记录。`series.py --right-go-peer PATH --left go --right go` 可对比两个实际二进制，仍须保证共同参数一致。编译与 race 检查不要与计时运行并发。
 
+最终 heap partial 偏好用 `--prefer-partial` 单独启用（仅 Go、默认关闭，不是 partial 上限）。同一二进制消融：`series.py --name partial --pairs 5 --left go --right go --right-prefer-partial -- --go-peer "$LAB/swarm-peer" --go "$GO" --pipeline`。两臂均 pipeline on，只切换 partial 偏好，实际配置保存在 manifest 与逐 peer config。此开关不是 libtorrent 按压力启用的完整策略，也不启用整片下载。
+
 `leecher_upload_before_completion/after_completion` 区分下载期与完成后中继；`leecher_raw_upload_share` 是 leecher 原始 payload 上传占比，含重传，不能冒充精确有效中继占比。完整完成且 SHA 正确时，`excess_payload_bytes` 为总下载 payload 超过所需数据的字节；Go wasted chunks 和 libtorrent redundant bytes 另存，不能直接等同。piece 首/二副本时间由每秒 bitfield 样本推导，误差约一个采样周期/副本；不等于首个有效中继块时间。
 
 128 MiB×50 五轮用于筛选，交替 A/B 顺序；512 MiB×50 三轮用于整片/partial/I/O 改动；1 GiB×50 至少三轮用于里程碑。单次 3–5% 变化不决定默认值；短测不是大种 parity 证明。先报告成功率和失败，再报告配对差值、传播、流量及资源证据。

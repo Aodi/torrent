@@ -31,6 +31,7 @@ type config struct {
 	Control          string `json:"control"`
 	Targets          []int  `json:"targets"`
 	Pipeline         bool   `json:"pipeline"`
+	PreferPartial    bool   `json:"prefer_partial"`
 	ChokerMode       string `json:"choker_mode"`
 	StallSeconds     int    `json:"stall_seconds"`
 	StealGraceMillis int    `json:"steal_grace_millis"`
@@ -78,6 +79,7 @@ func run(c config) error {
 	}
 	cfg.RequestPipeline = torrent.DefaultRequestPipelineConfig()
 	cfg.RequestPipeline.Enabled = c.Pipeline
+	cfg.PreferPartialPieces = c.PreferPartial
 	cfg.RequestStallTimeout = time.Duration(c.StallSeconds) * time.Second
 	cfg.StealRequestGrace = time.Duration(c.StealGraceMillis) * time.Millisecond
 	if c.UploadBPS > 0 {

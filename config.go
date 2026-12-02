@@ -169,6 +169,10 @@ type ClientConfig struct {
 	// RequestPipeline controls an optional rate-based per-peer request window.
 	// It is disabled by default.
 	RequestPipeline RequestPipelineConfig
+	// PreferPartialPieces experimentally prefers completing partial pieces over starting new
+	// pieces in the final request heap. It preserves request ownership, readahead order, and
+	// webseed coordination. Disabled by default; this is not a partial-piece limit.
+	PreferPartialPieces bool
 	// RequestStallTimeout cancels all outstanding requests from a peer after it has made no useful
 	// download progress for this duration. This releases request ownership so another peer can
 	// serve the blocks. Zero disables the watchdog for compatibility.

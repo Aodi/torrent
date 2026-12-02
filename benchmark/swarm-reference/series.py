@@ -17,6 +17,7 @@ def main():
     p.add_argument("--left", choices=("go", "libtorrent"), default="go")
     p.add_argument("--right", choices=("go", "libtorrent"), default="libtorrent")
     p.add_argument("--right-pipeline", action="store_true")
+    p.add_argument("--right-prefer-partial", action="store_true")
     p.add_argument("--right-role-aware", action="store_true")
     p.add_argument("--right-go-peer", type=Path)
     p.add_argument("--netem", action="store_true")
@@ -47,6 +48,8 @@ def main():
                     cmd += ["--go-peer", str(args.right_go_peer)]
                 if args.right_pipeline:
                     cmd += ["--pipeline"]
+                if args.right_prefer_partial:
+                    cmd += ["--prefer-partial"]
                 if args.right_role_aware:
                     cmd += ["--mode", "role-aware"]
             if args.netem:

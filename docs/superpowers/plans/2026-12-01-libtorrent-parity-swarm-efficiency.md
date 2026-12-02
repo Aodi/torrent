@@ -1,5 +1,16 @@
 # Libtorrent Parity for High-Concurrency Swarm Efficiency Implementation Plan
 
+## 2026-12-02 下一阶段：最终堆 partial 消融
+
+沿用已批准的 `docs/performance/parity-design-20261201.md` 和报告的后续顺序，由当前会话执行。先比较独立开关，不将 libtorrent 的动态 partial 压力策略误称为恒定 partial 优先；本轮不实现 whole-piece 或软预算、不改变 Agent。
+
+- [x] 对照本地 libtorrent `src/piece_picker.cpp:1974` 与 `src/request_blocks.cpp:97`，记录 partial 优先与整片偏好的取舍。
+- [x] `request-partial_test.go` 复现候选已保留 partial、最终 heap 却选择新 piece；覆盖关闭、urgency、readahead、ownership、稀有度和 peer 无 partial 时回退。
+- [x] `config.go` 添加默认关闭的 `PreferPartialPieces`；`requesting.go` 仅在同优先级、ownership 判断后、非 readahead/非 webseed 分支加入 partial 优先。原候选树不改，不新增扫描或硬限制。
+- [x] `benchmark/swarm-peer`、`swarm-reference/run.py` 与 `series.py` 增加独立开关与 manifest 记录；同一二进制两臂均 pipeline on，只切 partial 优先。
+- [ ] 本机相关包、Python 契约及 Linux focused race 通过后，devbox 运行 128 MiB×50 五组交替 A/B。成功率、配对 p50/t90/t100、传播与上传量一起判断；失败仍归档。
+- [ ] 中文记录结果和下一步，若有稳定退化撤回策略；不以旧 LT 基线充当本轮同时期对照。只在筛选有收益时进入 512 MiB 放大，1 GiB 留作里程碑。清理本轮快照、二进制与 payload，只本地提交，不 push。
+
 ## 2026-12-01 执行修订（优先于下面的旧步骤）
 
 设计见 `docs/performance/parity-design-20261201.md`。用户已授权按需执行；本轮在当前会话实施，不派生代理。
