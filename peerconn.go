@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/bits"
 	"math/rand"
 	"net"
 	"net/netip"
@@ -93,7 +94,7 @@ type PeerConn struct {
 	// PeerExtensionIDs and PeerPrefersEncryption, keep their selectors on PeerConn.
 	peerExtendedHandshake
 
-	// The torrent whose download limiter limits this connection's reads (torrent_rate.go). Set
+	// The torrent whose download limiter limits this connection's reads (torrent-rate.go). Set
 	// with t, and read by the reading goroutine, which can't take the client lock.
 	limitedBy atomic.Pointer[Torrent]
 
@@ -377,7 +378,6 @@ func (cn *PeerConn) close() {
 // Writes a message into the write buffer. Returns whether it's okay to keep writing. Writing is
 // done asynchronously, so it may be that we're not able to honour backpressure from this method.
 func (cn *PeerConn) write(msg pp.Message) bool {
-	torrent.Add(fmt.Sprintf("messages written of type %s", msg.Type.String()), 1)
 	// We don't need to track bytes here because the connection's Writer has that behaviour injected
 	// (although there's some delay between us buffering the message, and the connection writer
 	// flushing it out.).
@@ -697,8 +697,17 @@ func (c *PeerConn) requestPendingMetadata() {
 	}
 }
 
+// The expvar keys counting messages written by type, built once rather than formatted for every
+// message written.
+var messagesWrittenOfTypeKeys = func() (keys [256]string) {
+	for i := range keys {
+		keys[i] = fmt.Sprintf("messages written of type %s", pp.MessageType(i))
+	}
+	return
+}()
+
 func (cn *PeerConn) wroteMsg(msg *pp.Message) {
-	torrent.Add(fmt.Sprintf("messages written of type %s", msg.Type.String()), 1)
+	torrent.Add(messagesWrittenOfTypeKeys[msg.Type], 1)
 	if msg.Type == pp.Extended {
 		for name, id := range cn.PeerExtensionIDs {
 			if id != msg.ExtendedID {
@@ -744,11 +753,20 @@ func (me *PeerConn) numPeerRequests() int {
 	return me.wireState.NumPeerRequests()
 }
 
+// The power of two keys for requestedChunkLengthKey, formatted once rather than for every request
+// read.
+var requestedChunkLengthKeys = func() (keys [32]string) {
+	for i := range keys {
+		keys[i] = strconv.FormatUint(1<<i, 10)
+	}
+	return
+}()
+
 // The expvar key for a peer-requested chunk length. Lengths are peer-controlled, so only powers of
 // two get their own key, keeping the number of keys in the global map bounded.
 func requestedChunkLengthKey(l pp.Integer) string {
 	if l != 0 && l&(l-1) == 0 {
-		return strconv.FormatUint(l.Uint64(), 10)
+		return requestedChunkLengthKeys[bits.TrailingZeros32(uint32(l))]
 	}
 	return "other"
 }
@@ -806,7 +824,12 @@ func (c *PeerConn) onReadRequest(r Request, startFetch bool) error {
 		requestsReceivedForMissingPieces.Add(1)
 		return fmt.Errorf("peer requested piece we don't have: %v", r.Index.Int())
 	}
-	pieceLength := c.t.pieceLength(pieceIndex(r.Index))
+	// In v2 and hybrid torrents peers see a file's last piece padded with zeros to the piece length
+	// (BEP 47), so a request can run up to the piece length.
+	pieceLength := pp.Integer(c.t.info.PieceLength)
+	if !c.t.info.FilesArePieceAligned() {
+		pieceLength = c.t.pieceLength(pieceIndex(r.Index))
+	}
 	// Check this after we know we have the piece, so that the piece length will be known.
 	if chunkOverflowsPiece(r.ChunkSpec, pieceLength) {
 		torrent.Add("bad requests received", 1)
@@ -1003,8 +1026,11 @@ func (c *PeerConn) releasePeerRequestData(prd peerRequestData) {
 
 func (c *PeerConn) readPeerRequestData(r Request) (prd peerRequestData, err error) {
 	prd = c.getPeerRequestData(r.Length.Int())
-	b := prd.buf
 	p := c.t.info.Piece(int(r.Index))
+	// Past the piece's data is the zero padding of v2 and hybrid torrents, see onReadRequest.
+	dataEnd := c.t.pieceLength(pieceIndex(r.Index)).Int()
+	b := prd.buf[:min(len(prd.buf), max(0, dataEnd-r.Begin.Int()))]
+	clear(prd.buf[len(b):])
 	n, err := c.t.readAt(b, p.Offset()+int64(r.Begin))
 	if n == len(b) {
 		if errors.Is(err, io.EOF) {

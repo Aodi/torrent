@@ -102,6 +102,9 @@ type Torrent struct {
 
 	pieces []pieceState
 
+	// The infohash handle for pieceRequestOrderKey, remade when the infohash changes.
+	pieceRequestOrderInfoHash g.Option[unique.Handle[metainfo.Hash]]
+
 	// The order pieces are requested if there's no stronger reason like availability or priority.
 	pieceRequestOrder []int
 	// Values are the piece indices that changed.Ø
@@ -273,7 +276,10 @@ func (t *Torrent) selectivePieceAvailabilityFromPeers(i pieceIndex) (count int) 
 		if _, ok := t.connsWithAllPieces[c]; ok {
 			continue
 		}
-		if c.peerHasPiece(i) {
+		// Count only the pieces the peer actually claimed, matching what's taken back when it's
+		// dropped. peerHasPiece would report every piece for a peer that claimed as many as the
+		// torrent has, which happens before the info trims claims past the end.
+		if c.peerPieces().ContainsInt(i) {
 			count++
 		}
 	}
@@ -325,6 +331,9 @@ func (t *Torrent) Closed() events.Done {
 // KnownSwarm returns the known subset of the peers in the Torrent's swarm, including active,
 // pending, and half-open peers.
 func (t *Torrent) KnownSwarm() (ks []PeerInfo) {
+	t.rLockDomain()
+	defer t.rUnlockDomain()
+
 	// Add pending peers to the list
 	t.peers.Each(func(peer PeerInfo) {
 		ks = append(ks, peer)
@@ -338,8 +347,6 @@ func (t *Torrent) KnownSwarm() (ks []PeerInfo) {
 	}
 
 	// Add active peers to the list
-	t.rLockDomain()
-	defer t.rUnlockDomain()
 	for conn := range t.conns {
 		ks = append(ks, PeerInfo{
 			Id:     conn.PeerID,
@@ -563,7 +570,7 @@ func pieceFirstFileIndex(pieceOffset int64, files []*File, from int) int {
 
 func (t *Torrent) cacheLength() {
 	var l int64
-	for _, f := range t.info.UpvertedFiles() {
+	for f := range t.info.UpvertedFilesIter() {
 		l += f.Length
 	}
 	t._length = g.Some(l)
@@ -600,8 +607,12 @@ func (t *Torrent) setInfo(info *metainfo.Info) error {
 }
 
 func (t *Torrent) pieceRequestOrderKey(i int) request_strategy.PieceRequestOrderKey {
+	ih := t.canonicalShortInfohash()
+	if !t.pieceRequestOrderInfoHash.Ok || t.pieceRequestOrderInfoHash.Value.Value() != *ih {
+		t.pieceRequestOrderInfoHash.Set(unique.Make(*ih))
+	}
 	return request_strategy.PieceRequestOrderKey{
-		InfoHash: unique.Make(*t.canonicalShortInfohash()),
+		InfoHash: t.pieceRequestOrderInfoHash.Value,
 		Index:    i,
 	}
 }
@@ -1895,12 +1906,14 @@ func (t *Torrent) pendRequest(req RequestIndex) {
 
 func (t *Torrent) pieceCompletionChanged(piece pieceIndex, reason updateRequestReason) {
 	t.cl.event.Broadcast()
+	// Update _pendingPieces before completion callbacks run, because onPieceCompleted can drop
+	// mutually-complete peers and check pending-pieces/request-order consistency via openNewConns.
+	t.updatePiecePriority(piece, reason)
 	if t.pieceComplete(piece) {
 		t.onPieceCompleted(piece)
 	} else {
 		t.onIncompletePiece(piece)
 	}
-	t.updatePiecePriority(piece, reason)
 }
 
 func (t *Torrent) numReceivedConns() (ret int) {
@@ -3640,7 +3653,11 @@ func (t *Torrent) requestingPeer(r RequestIndex) (ret *PeerConn) {
 		return nil
 	}
 	ret = state.peer.Value()
-	panicif.Nil(ret)
+	if ret == nil {
+		// Don't use panicif.Nil: it panics with the nil *PeerConn, and printing that calls
+		// PeerConn.String on a nil receiver, which hides this panic behind a segfault.
+		panic(fmt.Sprintf("peer requesting %v was garbage collected without undoing its request", r))
+	}
 	return
 }
 
@@ -3967,7 +3984,8 @@ func (t *Torrent) eachShortInfohash(each func(short [20]byte)) {
 
 func (t *Torrent) getFileByPiecesRoot(hash [32]byte) *File {
 	for _, f := range *t.files {
-		if f.piecesRoot.Unwrap() == hash {
+		// Empty files have no pieces root.
+		if f.piecesRoot.Ok && f.piecesRoot.Value == hash {
 			return f
 		}
 	}

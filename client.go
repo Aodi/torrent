@@ -1116,7 +1116,8 @@ func (cl *Client) initiateHandshakes(ctx context.Context, c *PeerConn, t *Torren
 	localReservedBits := cl.config.Extensions
 	localReservedBits.SetBit(pp.ExtensionBitV2Upgrade, ih.upgradeBit())
 	sent := ih.sent
-	reply, err := cl.connBtHandshake(context.TODO(), c, &sent, localReservedBits)
+	// Not all conns support deadlines (WebRTC data channels), so the context enforces the timeout.
+	reply, err := cl.connBtHandshake(ctx, c, &sent, localReservedBits)
 	if err != nil {
 		return fmt.Errorf("bittorrent protocol handshake: %w", err)
 	}
@@ -1732,6 +1733,12 @@ type AddTorrentOpts struct {
 // Add or merge a torrent spec. Returns new if the torrent wasn't already in the client. See also
 // Torrent.MergeSpec.
 func (cl *Client) AddTorrentSpec(spec *TorrentSpec) (t *Torrent, new bool, err error) {
+	if spec == nil {
+		return nil, false, errors.New("nil torrent spec")
+	}
+	if spec.InfoHash.IsZero() && !spec.InfoHashV2.Ok {
+		return nil, false, errors.New("missing infohash")
+	}
 	opts := spec.AddTorrentOpts
 	opts.PieceLayers = spec.PieceLayers
 	t, new = cl.AddTorrentOpt(opts)
