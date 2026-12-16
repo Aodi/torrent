@@ -98,3 +98,36 @@ large-swarm piece-assignment strategy before it can be considered ready:
    recovery settings.
 
 Raw successful rows are in `swarm-super-production-20261127.jsonl`.
+
+## Upstream v1.66.1 comparison
+
+Upstream `v1.66.1` now includes opt-in per-torrent Super Seeding in
+`superseed.go` (`SetSuperSeeding(bool)`). It implements the basic BEP 16
+strategy: new peers receive one offered piece at a time, and the next piece is
+offered only after another peer is seen with the current piece. Piece scoring
+uses other active offers, availability, and complete peers, with random ties.
+
+The upstream implementation is not a drop-in replacement for this fork's
+implementation:
+
+| Behavior | Fork implementation | Upstream v1.66.1 |
+| --- | --- | --- |
+| Pieces per peer | Configurable; production tests used 2 | Hard-coded to 1 |
+| Piece assignment | Torrent-wide exclusive assignment | Per-connection offer; duplicates are discouraged by scoring only |
+| Stalled offer recovery | Lease timeout, requeue, and peer cooldown | None |
+| Exit condition | Bounded bootstrap coverage or replica-seed threshold | Stays enabled until explicitly disabled |
+| Peer interest/disconnect handling | Rebalance and requeue | No equivalent recovery logic |
+| Non-assigned upload requests | Explicitly rejected/unchoked | Not explicitly guarded by Super Seeding |
+| Non-Fast Have flood on exit | Bounded batches | Calls `have` for every piece directly |
+
+The upstream implementation is simpler and closer to a minimal BEP 16
+description, but the missing recovery paths are material for the target
+one-seed/many-leecher and constrained-connection scenarios. Those were the
+specific failure modes repaired and validated by this fork's 50-peer tests.
+
+Decision: keep the fork's `StartSuperSeeding`/`StopSuperSeeding` implementation
+for now; the upstream `superseed.go` and tests are not included to avoid
+ambiguous duplicate APIs and competing piece assignment state. The rest of
+upstream `v1.66.1` is merged on `integration/v1.66-swarm`. A future replacement
+should first port the recovery, exit, request-guard, and Have-batching behavior
+onto the upstream API, then repeat the 128 MiB and 1 GiB production regressions.
