@@ -159,6 +159,9 @@ type Torrent struct {
 	// them. That encourages us to reconnect to peers that are well known in
 	// the swarm.
 	peers prioritizedPeers
+	// Retry state when DownloadRateLimiter defers outgoing dials until tokens refill.
+	openNewConnsRetryTimer   *releasedTimer
+	openNewConnsRetryPending bool
 	// An announcer for each tracker URL. Note this includes non-regular trackers too.
 	trackerAnnouncers           map[torrentTrackerAnnouncerKey]torrentTrackerAnnouncer
 	regularTrackerAnnounceState map[torrentTrackerAnnouncerKey]*announceState
@@ -1102,8 +1105,8 @@ func (t *Torrent) writeStatus(w io.Writer) {
 				luns.Scheme = ""
 				runs.Scheme = ""
 				var ml multiless.Computation
-				ml = ml.Compare(luns.String(), runs.String())
-				ml = ml.Compare(lu.String(), ru.String())
+				ml = ml.Then(cmp.Compare(luns.String(), runs.String()))
+				ml = ml.Then(cmp.Compare(lu.String(), ru.String()))
 				return ml.OrderingInt()
 			},
 		)
@@ -1128,7 +1131,7 @@ func (t *Torrent) writeStatus(w io.Writer) {
 		lpp := g.ResultFromTuple(l.peerPriority()).ToOption()
 		rpp := g.ResultFromTuple(r.peerPriority()).ToOption()
 		ml = ml.Bool(lpp.Ok, rpp.Ok)
-		ml = ml.Compare(rpp.Value, lpp.Value)
+		ml = ml.Then(cmp.Compare(rpp.Value, lpp.Value))
 		return ml.OrderingInt()
 	})
 
@@ -1268,6 +1271,10 @@ func (t *Torrent) close(wg *sync.WaitGroup) {
 	if t.superSeedingState.timer != nil {
 		t.superSeedingState.timer.Stop()
 	}
+	if t.openNewConnsRetryTimer != nil {
+		t.openNewConnsRetryTimer.Stop()
+	}
+	t.openNewConnsRetryPending = false
 	t.eachShortInfohash(func(short [20]byte) {
 		delete(t.cl.torrentsByShortHash, short)
 	})
@@ -1961,6 +1968,17 @@ func (t *Torrent) openNewConns() (initiated int) {
 		return
 	}
 	numPeers := t.peers.Len()
+	if numPeers == 0 {
+		return
+	}
+	if rl := t.cl.config.DownloadRateLimiter; rl != nil && t.needData() {
+		if tokens := rl.Tokens(); tokens <= 0 {
+			if delay, ok := downloadRateLimiterRefillDelay(rl, tokens); ok {
+				t.scheduleOpenNewConnsRetry(delay)
+			}
+			return
+		}
+	}
 	for numPeers != 0 {
 		if len(t.halfOpen) >= t.maxHalfOpen() {
 			return
@@ -2781,14 +2799,53 @@ func (t *Torrent) addPeerConn(c *PeerConn) (err error) {
 	return nil
 }
 
+func downloadRateLimiterRefillDelay(rl *rate.Limiter, tokens float64) (time.Duration, bool) {
+	limit := rl.Limit()
+	if limit <= 0 {
+		return 0, false
+	}
+	if math.IsInf(float64(limit), 1) {
+		return time.Millisecond, true
+	}
+	const (
+		minDelay = 10 * time.Millisecond
+		maxDelay = 5 * time.Second
+	)
+	// Wait for a full token (1) so the tokens <= 0 gate clears cleanly on retry.
+	seconds := (1 - tokens) / float64(limit)
+	if seconds >= maxDelay.Seconds() {
+		return maxDelay, true
+	}
+	return max(minDelay, time.Duration(seconds*float64(time.Second))), true
+}
+
+func (t *Torrent) scheduleOpenNewConnsRetry(d time.Duration) {
+	if t.openNewConnsRetryPending {
+		return
+	}
+	t.openNewConnsRetryPending = true
+	if t.openNewConnsRetryTimer == nil {
+		t.openNewConnsRetryTimer = newReleasedTimer(d, t.retryOpenNewConns)
+	} else {
+		t.openNewConnsRetryTimer.Reset(d)
+	}
+}
+
+func (t *Torrent) retryOpenNewConns() {
+	t.cl.lock()
+	defer t.cl.unlock()
+	t.openNewConnsRetryPending = false
+	if t.closed.IsSet() {
+		return
+	}
+	t.openNewConns()
+}
+
 func (t *Torrent) newConnsAllowed() bool {
 	if !t.networkingEnabled.Bool() {
 		return false
 	}
 	if t.closed.IsSet() {
-		return false
-	}
-	if rl := t.cl.config.DownloadRateLimiter; rl != nil && rl.Tokens() <= 0 {
 		return false
 	}
 	if t.needData() {
@@ -2897,9 +2954,9 @@ func (t *Torrent) pieceHashed(piece pieceIndex, passed bool, hashIoErr error) {
 		storagePiece := p.Storage()
 		t.unlockDomain()
 		s.race++
-		err := storagePiece.MarkComplete()
-		if err != nil {
-			t.slogger().Error("error marking piece complete", "piece", piece, "err", err)
+		markErr := storagePiece.MarkComplete()
+		if markErr != nil {
+			t.slogger().Error("error marking piece complete", "piece", piece, "err", markErr)
 		}
 		t.lockDomain()
 
@@ -2907,7 +2964,12 @@ func (t *Torrent) pieceHashed(piece pieceIndex, passed bool, hashIoErr error) {
 			return
 		}
 		t.pendAllChunkSpecs(piece)
-		t.setPieceCompletion(piece, g.Some(true))
+		if markErr != nil {
+			// Storage can refuse data that hashed correctly, so ask it rather than assume.
+			t.setPieceCompletionFromStorage(piece)
+		} else {
+			t.setPieceCompletion(piece, g.Some(true))
+		}
 	} else {
 		if len(s.dirtiers) != 0 && p.allChunksDirty() && hashIoErr == nil {
 			// Peers contributed to all the data for this piece hash failure, and the failure was

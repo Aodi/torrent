@@ -2,6 +2,7 @@ package requestStrategy
 
 import (
 	"bytes"
+	"cmp"
 
 	"github.com/anacrolix/multiless"
 
@@ -20,21 +21,21 @@ type (
 
 // Piece request ordering factors in urgency, partial state, availability and per-torrent preference.
 func pieceOrderLess(i, j *PieceRequestOrderItem) multiless.Computation {
-	return multiless.New().Compare(
+	return multiless.New().Then(cmp.Compare(
 		int(j.State.Priority), int(i.State.Priority),
 		// TODO: Should we match on complete here to prevent churn when availability changes? (Answer: Yes).
-	).Bool(
+	)).Bool(
 		j.State.Partial, i.State.Partial,
-	).Compare(
+	).Then(cmp.Compare(
 		// If this is done with relative availability, do we lose some determinism? If completeness
 		// is used, would that push this far enough down? What happens if we have a piece in the
 		// order, but it has availability 0?
 		i.State.AvailabilityRank(), j.State.AvailabilityRank(),
-	).Compare(
+	)).Then(cmp.Compare(
 		i.State.RequestOrder, j.State.RequestOrder,
-	).Compare(
+	)).Then(cmp.Compare(
 		i.Key.Index, j.Key.Index,
-	).Lazy(func() multiless.Computation {
+	)).Lazy(func() multiless.Computation {
 		a := i.Key.InfoHash.Value()
 		b := j.Key.InfoHash.Value()
 		return multiless.New().Then(bytes.Compare(a[:], b[:]))

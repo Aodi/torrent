@@ -78,7 +78,7 @@ func TestRequestSnubLimitsWindowAndProgressClearsIt(t *testing.T) {
 		}},
 		t:                     &Torrent{},
 		wireState:             new(peerWire.State),
-		PeerMaxRequests:       100,
+		peerExtendedHandshake: peerExtendedHandshake{PeerMaxRequests: 100},
 		adaptiveRequestWindow: 20,
 	}
 	pc.setRequestSnubbedLocked(true)
