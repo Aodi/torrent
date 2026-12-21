@@ -409,6 +409,9 @@ func NewClient(cfg *ClientConfig) (cl *Client, err error) {
 		cfg = NewDefaultClientConfig()
 		cfg.ListenPort = 0
 	}
+	if ratio := cfg.InitialPickerThresholdRatio; math.IsNaN(ratio) || ratio < 0 || ratio > 1 {
+		return nil, fmt.Errorf("InitialPickerThresholdRatio %v must be in [0, 1]", ratio)
+	}
 	cl = &Client{}
 	cl.init(cfg)
 	// Belongs after infallible init

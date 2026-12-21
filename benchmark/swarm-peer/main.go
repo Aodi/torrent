@@ -20,23 +20,25 @@ import (
 )
 
 type config struct {
-	Index                     int    `json:"index"`
-	Port                      int    `json:"port"`
-	UploadBPS                 int64  `json:"upload_bps"`
-	DownloadBPS               int64  `json:"download_bps"`
-	Connections               int    `json:"connections"`
-	Slots                     int    `json:"slots"`
-	Torrent                   string `json:"torrent"`
-	Data                      string `json:"data"`
-	Control                   string `json:"control"`
-	Targets                   []int  `json:"targets"`
-	Pipeline                  bool   `json:"pipeline"`
-	PreferPartial             bool   `json:"prefer_partial"`
-	InitialPickerThreshold    int    `json:"initial_picker_threshold"`
-	DropMutuallyCompletePeers bool   `json:"drop_mutually_complete_peers"`
-	ChokerMode                string `json:"choker_mode"`
-	StallSeconds              int    `json:"stall_seconds"`
-	StealGraceMillis          int    `json:"steal_grace_millis"`
+	Index                       int     `json:"index"`
+	Port                        int     `json:"port"`
+	UploadBPS                   int64   `json:"upload_bps"`
+	DownloadBPS                 int64   `json:"download_bps"`
+	Connections                 int     `json:"connections"`
+	Slots                       int     `json:"slots"`
+	Torrent                     string  `json:"torrent"`
+	Data                        string  `json:"data"`
+	Control                     string  `json:"control"`
+	Targets                     []int   `json:"targets"`
+	Pipeline                    bool    `json:"pipeline"`
+	PreferPartial               bool    `json:"prefer_partial"`
+	InitialPickerThreshold      int     `json:"initial_picker_threshold"`
+	InitialPickerThresholdRatio float64 `json:"initial_picker_threshold_ratio"`
+	InitialPickerThresholdMax   int     `json:"initial_picker_threshold_max"`
+	DropMutuallyCompletePeers   bool    `json:"drop_mutually_complete_peers"`
+	ChokerMode                  string  `json:"choker_mode"`
+	StallSeconds                int     `json:"stall_seconds"`
+	StealGraceMillis            int     `json:"steal_grace_millis"`
 }
 
 func writeJSON(path string, value any) {
@@ -83,6 +85,8 @@ func run(c config) error {
 	cfg.RequestPipeline.Enabled = c.Pipeline
 	cfg.PreferPartialPieces = c.PreferPartial
 	cfg.InitialPickerThreshold = c.InitialPickerThreshold
+	cfg.InitialPickerThresholdRatio = c.InitialPickerThresholdRatio
+	cfg.InitialPickerThresholdMax = c.InitialPickerThresholdMax
 	cfg.RequestStallTimeout = time.Duration(c.StallSeconds) * time.Second
 	cfg.StealRequestGrace = time.Duration(c.StealGraceMillis) * time.Millisecond
 	if c.UploadBPS > 0 {

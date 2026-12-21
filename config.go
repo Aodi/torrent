@@ -173,10 +173,18 @@ type ClientConfig struct {
 	// pieces in the final request heap. It preserves request ownership, readahead order, and
 	// webseed coordination. Disabled by default; this is not a partial-piece limit.
 	PreferPartialPieces bool
-	// InitialPickerThreshold enables random fresh-piece selection and partial completion
-	// preference while a torrent has fewer verified pieces than this count. Non-positive
-	// values disable it. Readahead and final-heap request ownership remain unchanged.
+	// InitialPickerThreshold sets the absolute verified-piece threshold for startup mode.
+	// Below the effective threshold, the picker favors partial completion and selects fresh
+	// pieces randomly. Readahead and final-heap request ownership remain unchanged.
+	// To disable startup mode, set this to zero or less and InitialPickerThresholdRatio to zero.
 	InitialPickerThreshold int
+	// InitialPickerThresholdRatio raises the effective threshold to at least
+	// ceil(numPieces * ratio). Must be in [0, 1]; for example, 0.01 means 1% of all pieces.
+	// Zero disables proportional scaling.
+	InitialPickerThresholdRatio float64
+	// InitialPickerThresholdMax caps the final threshold, including the absolute count.
+	// Non-positive values leave it uncapped.
+	InitialPickerThresholdMax int
 	// RequestStallTimeout cancels all outstanding requests from a peer after it has made no useful
 	// download progress for this duration. This releases request ownership so another peer can
 	// serve the blocks. Zero disables the watchdog for compatibility.

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	rand "math/rand/v2"
 	"net"
 	"net/http"
@@ -33,6 +34,30 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
 )
+
+func TestClientInvalidInitialPickerThresholdRatio(t *testing.T) {
+	for _, ratio := range []float64{-0.01, 1.01, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		cfg := TestingConfig(t)
+		cfg.InitialPickerThresholdRatio = ratio
+		cl, err := NewClient(cfg)
+		if cl != nil {
+			cl.Close()
+		}
+		qt.Assert(t, qt.ErrorMatches(err, "InitialPickerThresholdRatio.*"), qt.Commentf("ratio=%v", ratio))
+	}
+}
+
+func TestClientValidInitialPickerThresholdRatioBounds(t *testing.T) {
+	for _, ratio := range []float64{0, 1} {
+		cfg := TestingConfig(t)
+		cfg.InitialPickerThresholdRatio = ratio
+		cl, err := NewClient(cfg)
+		qt.Assert(t, qt.IsNil(err), qt.Commentf("ratio=%v", ratio))
+		if cl != nil {
+			cl.Close()
+		}
+	}
+}
 
 func TestClientDefault(t *testing.T) {
 	cl, err := NewClient(TestingConfig(t))

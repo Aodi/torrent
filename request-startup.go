@@ -1,7 +1,25 @@
 package torrent
 
+// initialPickerThreshold combines the absolute and proportional thresholds before capping.
+func (t *Torrent) initialPickerThreshold() int {
+	cfg := t.cl.config
+	threshold := cfg.InitialPickerThreshold
+	if ratio, n := cfg.InitialPickerThresholdRatio, t.numPieces(); ratio > 0 && n > 0 {
+		scaled := int(float64(n) * ratio)
+		// Compare fractions so 100 * 0.07 rounding just above 7 doesn't add a piece.
+		if float64(scaled)/float64(n) < ratio {
+			scaled++
+		}
+		threshold = max(threshold, scaled)
+	}
+	if limit := cfg.InitialPickerThresholdMax; limit > 0 {
+		threshold = min(threshold, limit)
+	}
+	return threshold
+}
+
 func (t *Torrent) startupPickerActive() bool {
-	threshold := t.cl.config.InitialPickerThreshold
+	threshold := t.initialPickerThreshold()
 	return threshold > 0 && t.numPiecesCompleted() < threshold
 }
 
@@ -26,7 +44,7 @@ func (t *Torrent) refreshStartupPieceOrder() {
 // Called only when a unique block gains its first or loses its last holder.
 // Counting through the normal phase allows re-entering startup after losing a piece.
 func (t *Torrent) updateStartupPieceRequests(req RequestIndex, delta int) {
-	if t.cl == nil || t.cl.config.InitialPickerThreshold <= 0 {
+	if t.cl == nil || t.initialPickerThreshold() <= 0 {
 		return
 	}
 	i := t.pieceIndexOfRequestIndex(req)
