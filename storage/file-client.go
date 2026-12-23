@@ -185,8 +185,9 @@ func (fs *fileClientImpl) OpenTorrent(
 		}
 	}
 	return TorrentImpl{
-		Piece:        t.Piece,
-		Close:        t.Close,
-		CloseWriters: t.CloseWriters,
+		Piece:           t.Piece,
+		Close:           t.Close,
+		CloseWriters:    t.CloseWriters,
+		PieceCompletion: t.pieceCompletion,
 	}, nil
 }

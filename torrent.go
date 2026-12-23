@@ -652,12 +652,39 @@ func (t *Torrent) onSetInfo() {
 // Sets up the state that depends on storage, once there is both info and storage.
 func (t *Torrent) onStorageOpened() {
 	t.initPieceRequestOrder()
+	var next func() (storage.Completion, bool)
+	if t.storage.PieceCompletion != nil && !t.ignoreUnverifiedPieceCompletion {
+		if pc := t.storage.PieceCompletion(); pc != nil {
+			ih := *t.canonicalShortInfohash()
+			seq := storage.GetPieceCompletionRange(pc, ih, 0, int(t.numPieces()))
+			var stop func()
+			next, stop = iter.Pull(seq)
+			defer stop()
+		}
+	}
 	for i := range t.pieces {
 		t.addRequestOrderPiece(i)
-		t.setInitialPieceCompletionFromStorage(i)
+		if next != nil {
+			if cmpl, ok := next(); ok {
+				t.setInitialPieceCompletionFromStorageValue(i, cmpl)
+			} else {
+				t.setInitialPieceCompletionFromStorage(i)
+			}
+		} else {
+			t.setInitialPieceCompletionFromStorage(i)
+		}
 		t.queueInitialPieceCheck(i)
 	}
 	panicif.Err(t.startPieceHashers())
+}
+
+func (t *Torrent) setInitialPieceCompletionFromStorageValue(piece pieceIndex, uncached storage.Completion) {
+	if uncached.Err != nil {
+		t.slogger().Error("error getting piece completion", "err", uncached.Err)
+		t.disallowDataDownloadLocked()
+	}
+	t.setCachedPieceCompletion(int(piece), g.OptionFromTuple(uncached.Complete, uncached.Ok))
+	t.afterSetPieceCompletion(piece, true)
 }
 
 // Opens storage for a Torrent added with AddTorrentOpts.DeferStorageOpen. The info must be
