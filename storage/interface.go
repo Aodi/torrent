@@ -40,10 +40,6 @@ type TorrentImpl struct {
 
 	NewReader      func() TorrentReader
 	NewPieceReader func(p Piece) PieceReader
-
-	// Optional: returns the piece completion store backing this torrent, so
-	// initial completion states can be loaded in ranges instead of per piece.
-	PieceCompletion func() PieceCompletion
 }
 
 // Interacts with torrent piece data. Optional interfaces to implement include://

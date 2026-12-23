@@ -1,12 +1,10 @@
 package storage
 
 import (
-	"iter"
 	"sync"
 
 	g "github.com/anacrolix/generics"
 	"github.com/anacrolix/torrent/metainfo"
-	"github.com/anacrolix/torrent/types/infohash"
 )
 
 // Wraps a persistent completion store so runtime completion changes can become immediately visible
@@ -54,46 +52,6 @@ func (me *bufferedPieceCompletion) Get(pk metainfo.PieceKey) (c Completion, err 
 		return
 	}
 	return me.underlying.Get(pk)
-}
-
-func (me *bufferedPieceCompletion) GetRange(ih infohash.T, begin, end int) iter.Seq[Completion] {
-	return func(yield func(Completion) bool) {
-		if end <= begin {
-			return
-		}
-		me.mu.RLock()
-		var overlay map[int]g.Option[bool]
-		for key, value := range me.overlay {
-			if key.InfoHash == ih && key.Index >= begin && key.Index < end {
-				if overlay == nil {
-					overlay = make(map[int]g.Option[bool])
-				}
-				overlay[key.Index] = value
-			}
-		}
-		me.mu.RUnlock()
-
-		index := begin
-		for cmpl := range GetPieceCompletionRange(me.underlying, ih, begin, end) {
-			if value, ok := overlay[index]; ok {
-				cmpl = Completion{Ok: value.Ok, Complete: value.Value}
-				delete(overlay, index)
-			}
-			if !yield(cmpl) {
-				return
-			}
-			index++
-		}
-		for ; index < end; index++ {
-			if value, ok := overlay[index]; ok {
-				if !yield(Completion{Ok: value.Ok, Complete: value.Value}) {
-					return
-				}
-			} else if !yield(Completion{}) {
-				return
-			}
-		}
-	}
 }
 
 func (me *bufferedPieceCompletion) Set(pk metainfo.PieceKey, complete g.Option[bool]) error {

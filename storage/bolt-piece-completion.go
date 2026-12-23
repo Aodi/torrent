@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"iter"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/anacrolix/torrent/metainfo"
-	"github.com/anacrolix/torrent/types/infohash"
 )
 
 const (
@@ -81,57 +79,6 @@ func (me *boltPieceCompletion) Get(pk metainfo.PieceKey) (cn Completion, err err
 func boltPieceCompletionKey(index int) (key [4]byte) {
 	binary.BigEndian.PutUint32(key[:], uint32(index))
 	return
-}
-
-// GetRange reads completions for a piece range in a single read transaction.
-func (me *boltPieceCompletion) GetRange(ih infohash.T, begin, end int) iter.Seq[Completion] {
-	return func(yield func(Completion) bool) {
-		if end <= begin {
-			return
-		}
-		tx, err := me.db.Begin(false)
-		if err != nil {
-			for i := begin; i < end; i++ {
-				if !yield(Completion{Err: err}) {
-					return
-				}
-			}
-			return
-		}
-		defer tx.Rollback()
-
-		var (
-			cursor *bbolt.Cursor
-			key    []byte
-			val    []byte
-		)
-		if cb := tx.Bucket(completionBucketKey); cb != nil {
-			if ihBucket := cb.Bucket(ih[:]); ihBucket != nil {
-				cursor = ihBucket.Cursor()
-				seek := boltPieceCompletionKey(begin)
-				key, val = cursor.Seek(seek[:])
-			}
-		}
-
-		for i := begin; i < end; i++ {
-			var cn Completion
-			if cursor != nil && len(key) >= 4 && int(binary.BigEndian.Uint32(key[:4])) == i {
-				cn.Ok = true
-				switch string(val) {
-				case boltDbCompleteValue:
-					cn.Complete = true
-				case boltDbIncompleteValue:
-					cn.Complete = false
-				default:
-					cn.Ok = false
-				}
-				key, val = cursor.Next()
-			}
-			if !yield(cn) {
-				return
-			}
-		}
-	}
 }
 
 func (me *boltPieceCompletion) Set(pk metainfo.PieceKey, complete g.Option[bool]) error {
